@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Mail, Phone, Send } from "lucide-react";
 import SiteLayout from "@/components/layout/SiteLayout";
@@ -6,6 +7,7 @@ import CTASection from "@/components/home/CTASection";
 import Reveal from "@/components/site/Reveal";
 import { categoryMap, findProduct } from "@/data/products";
 import { getScaleConfig } from "@/data/productScale";
+import ProductTabs, { type ProductTab } from "@/components/product/ProductTabs";
 import SpecScalePreview from "@/components/product/SpecScalePreview";
 import { company } from "@/data/company";
 import { usePageMeta } from "@/hooks/use-page-meta";
@@ -15,6 +17,11 @@ export default function ProductDetail() {
   const result = slug && productSlug ? findProduct(slug, productSlug) : null;
   const product = result?.product;
   const category = result?.category;
+
+  // Remembered per product, so every product opens on its overview
+  const [openTab, setOpenTab] = useState<{ slug?: string; tab: ProductTab }>({ tab: "overview" });
+  const tab = openTab.slug === productSlug ? openTab.tab : "overview";
+  const setTab = (next: ProductTab) => setOpenTab({ slug: productSlug, tab: next });
 
   usePageMeta(
     product ? `${product.name} Manufacturers` : "Product Not Found",
@@ -47,8 +54,6 @@ export default function ProductDetail() {
   const paragraphs = (product.description ?? "").split("\n\n").filter(Boolean);
   const specifications = product.specifications ?? [];
   const scale = getScaleConfig(product);
-  const features = product.features ?? [];
-  const applications = product.applications ?? [];
   const related = category.products.filter((p) => p.slug !== product.slug).slice(0, 4);
   const quoteLink = `/contact?product=${encodeURIComponent(product.name)}`;
   const mailLink = `${company.email.href}?subject=${encodeURIComponent(`Enquiry: ${product.name}`)}`;
@@ -71,12 +76,24 @@ export default function ProductDetail() {
             <Send className="h-4 w-4" aria-hidden /> Request Quote
           </Link>
           {(scale || specifications.length > 0) && (
-            <a href={scale ? "#size-range" : "#specifications"} className="btn btn-outline-light">
+            <a
+              href={scale ? "#size-range" : "#product-details"}
+              onClick={() => !scale && setTab("technical")}
+              className="btn btn-outline-light"
+            >
               {scale ? "View Size Range" : "View Specifications"}
             </a>
           )}
         </div>
       </PageHero>
+
+      {scale && (
+        <section id="size-range" className="border-b border-beige-line bg-beige py-5 md:py-6" aria-label={`${product.name} size range`}>
+          <div className="container-wide">
+            <SpecScalePreview key={product.slug} config={scale} title={`${product.name} — Size Range`} />
+          </div>
+        </section>
+      )}
 
       <section className="section bg-white">
         <div className="container-wide grid gap-12 lg:grid-cols-12 lg:gap-16">
@@ -89,82 +106,13 @@ export default function ProductDetail() {
             )}
 
             <Reveal>
-              <p className="eyebrow mb-4">Product Overview</p>
-              <h2 className="h-section text-balance">
-                {product.name} <span className="text-copper-dark">Manufacturers</span>
-              </h2>
-              <div className="prose-body mt-8 text-[16px]">
-                {paragraphs.map((para, i) => (
-                  <p key={i}>{para}</p>
-                ))}
-              </div>
-              <p className="mt-8 border-l-2 border-copper bg-paper px-6 py-5 text-[15px] text-ink">
-                In addition to this, the products offered to the clients are manufactured as per the predefined industrial
-                standards.
-              </p>
-            </Reveal>
-
-            {specifications.length > 0 && (
-              <Reveal className="mt-16">
-                <div id="specifications">
-                  <p className="eyebrow mb-4">Technical Data</p>
-                  <h2 className="text-2xl font-bold sm:text-3xl">Specifications &amp; Dimensions</h2>
-                  <div className="mt-6 overflow-x-auto border border-line">
-                    <table className="w-full min-w-[420px] text-left text-[15px]">
-                      <caption className="sr-only">{product.name} specifications</caption>
-                      <thead className="bg-ink text-white">
-                        <tr>
-                          <th scope="col" className="px-5 py-3.5 font-mono text-[11px] font-medium uppercase tracking-[0.16em]">
-                            Property
-                          </th>
-                          <th scope="col" className="px-5 py-3.5 font-mono text-[11px] font-medium uppercase tracking-[0.16em]">
-                            Value
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-line">
-                        {specifications.map((spec, i) => (
-                          <tr key={spec.label} className={i % 2 === 1 ? "bg-paper" : "bg-white"}>
-                            <th scope="row" className="w-1/3 px-5 py-4 font-semibold text-ink">
-                              {spec.label}
-                            </th>
-                            <td className="px-5 py-4 font-mono text-[14px] text-ink">{spec.value}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </Reveal>
-            )}
-
-            <Reveal className="mt-16 grid gap-px border border-line bg-line sm:grid-cols-2">
-              {applications.length > 0 && (
-                <div className="bg-white p-6 sm:p-8">
-                  <h2 className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-copper-dark">Applications</h2>
-                  <ul className="mt-5 space-y-3">
-                    {applications.map((a) => (
-                      <li key={a} className="flex items-start gap-3 text-[15px] text-ink">
-                        <span className="mt-2 h-1.5 w-1.5 shrink-0 bg-ink" aria-hidden />
-                        {a}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {features.length > 0 && (
-                <div className="bg-paper p-6 sm:p-8">
-                  <h2 className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-copper-dark">Features</h2>
-                  <ul className="mt-5 space-y-3">
-                    {features.map((f) => (
-                      <li key={f} className="flex items-start gap-3 text-[15px] text-ink">
-                        <span className="mt-2 h-1.5 w-1.5 shrink-0 bg-copper" aria-hidden />
-                        {f}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <ProductTabs
+                product={product}
+                value={tab}
+                onChange={setTab}
+                quoteLink={quoteLink}
+                hasSizeRange={Boolean(scale)}
+              />
             </Reveal>
           </div>
 
@@ -197,16 +145,6 @@ export default function ProductDetail() {
           </aside>
         </div>
       </section>
-
-      {scale && (
-        <section id="size-range" className="section scroll-mt-24 border-t border-line bg-paper">
-          <div className="container-wide">
-            <Reveal>
-              <SpecScalePreview key={product.slug} config={scale} title={`${product.name} — Size Range`} />
-            </Reveal>
-          </div>
-        </section>
-      )}
 
       {related.length > 0 && (
         <section className="section border-t border-line bg-paper">

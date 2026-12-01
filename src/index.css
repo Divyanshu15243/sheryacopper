@@ -16,6 +16,10 @@
     --copper-light: 28 72% 62%;    /* #E0995A */
     --panel: 36 33% 95%;           /* #F7F2EC: soft card surface */
 
+    --beige: 37 48% 87%;           /* size-range section background */
+    --beige-light: 40 60% 95%;     /* graph paper */
+    --beige-line: 35 33% 74%;      /* graph lines and borders */
+
     /* shadcn semantic tokens mapped onto the palette */
     --background: 0 0% 100%;
     --foreground: 150 10% 8%;
@@ -186,6 +190,11 @@
   }
 
   /* Deeper variant for large panels carrying white body text */
+  /* Darker copper only, so small white text stays easy to read */
+  .bg-copper-panel {
+    background-image: linear-gradient(115deg, hsl(var(--copper-deep)) 0%, hsl(var(--copper-dark)) 100%);
+  }
+
   .bg-copper-gradient-deep {
     background-image: linear-gradient(
       115deg,

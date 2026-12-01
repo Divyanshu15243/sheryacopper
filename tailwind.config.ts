@@ -62,6 +62,11 @@ export default {
         paper: "hsl(var(--paper))",
         steel: "hsl(var(--steel))",
         line: "hsl(var(--line))",
+        beige: {
+          DEFAULT: "hsl(var(--beige))",
+          light: "hsl(var(--beige-light))",
+          line: "hsl(var(--beige-line))",
+        },
       },
       borderRadius: {
         lg: "var(--radius)",

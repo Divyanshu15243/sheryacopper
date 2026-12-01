@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
-import { Mail, MapPin, Phone } from "lucide-react";
+import { ArrowRight, Mail, MapPin, Phone } from "lucide-react";
 import logo from "@/assets/logo.png";
+import { CALCULATORS, calculatorPath } from "@/data/calculatorList";
 import { productCategories } from "@/data/products";
 import { company } from "@/data/company";
 
@@ -68,6 +69,34 @@ export default function Footer() {
           </ul>
         </div>
       </div>
+
+      {/* Technical calculators */}
+      <nav aria-labelledby="footer-calculators" className="container-wide border-t border-white/15 py-8">
+        <div className="mb-5 flex flex-wrap items-baseline justify-between gap-3">
+          <h2 id="footer-calculators" className="font-body text-[11px] font-light uppercase tracking-[0.2em] text-white/75">
+            Technical Calculators
+          </h2>
+          <Link to="/technical-calculators" className={`${linkClass} inline-flex items-center gap-2 text-[14px]`}>
+            View all <ArrowRight className="h-4 w-4" aria-hidden />
+          </Link>
+        </div>
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {CALCULATORS.map(({ id, name, summary, icon: Icon }) => (
+            <li key={id}>
+              <Link
+                to={calculatorPath(id)}
+                className="flex h-full items-center gap-4 border border-white/20 bg-white/5 p-4 transition-colors hover:border-white/50 hover:bg-white/10"
+              >
+                <Icon className="h-6 w-6 shrink-0" aria-hidden />
+                <span>
+                  <span className="block font-body text-[15px] text-white">{name}</span>
+                  <span className="mt-0.5 block font-body text-[13px] font-light text-white/80">{summary}</span>
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
 
       {/* Contact row */}
       <address className="container-wide grid gap-5 border-t border-white/15 py-8 font-body text-[14px] font-light not-italic text-white/90 md:grid-cols-3">

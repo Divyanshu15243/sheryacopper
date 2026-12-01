@@ -1,440 +1,958 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
+import TemperPicker from "@/components/product/TemperPicker";
+import WallFrontView from "@/components/product/WallFrontView";
+import { OUTLINE_CENTRE, outline } from "@/lib/profileOutline";
 import { cn } from "@/lib/utils";
-import type { Profile, ScaleConfig, ScaleItem } from "@/data/productScale";
+import type { Metal } from "@/data/metals";
+import type { Profile, ScaleConfig, ScaleItem, ScaleRange, Surface, TemperOption } from "@/data/productScale";
 
 interface Props {
   config: ScaleConfig;
-  /** Heading shown above the accordion */
   title?: string;
   eyebrow?: string;
 }
 
-const fmt = (v: number, decimals: number) => v.toFixed(decimals);
+const MONO = '"IBM Plex Mono", ui-monospace, monospace';
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const nearest = (stops: number[], v: number) =>
   stops.reduce((best, s, i) => (Math.abs(s - v) < Math.abs(stops[best] - v) ? i : best), 0);
-const frac = (it: ScaleItem, v: number) => {
-  const r = it.range;
+
+/** Position of a value between the smallest and largest size, 0–1. */
+const frac = (r: ScaleRange | undefined, v: number) => {
   if (!r) return 0.5;
   if (r.stops) return nearest(r.stops, v) / (r.stops.length - 1);
   return (v - r.min) / (r.max - r.min);
 };
 
-/* Copper surface treatments per profile (side view) */
-const SIDE_SURFACE: Record<Profile, string> = {
-  round: "linear-gradient(90deg,#4a200c 0%,#8a4220 12%,#c8743f 30%,#f3b88c 44%,#d88a52 56%,#a5552a 76%,#5a2812 100%)",
-  oval: "linear-gradient(90deg,#4a200c 0%,#9a4c24 16%,#e8a678 42%,#d88a52 58%,#a5552a 80%,#5a2812 100%)",
-  square: "linear-gradient(90deg,#5a2812 0 5%,#c8743f 5% 14%,#e09a68 40%,#c8743f 86%,#5a2812 95%)",
-  rect: "linear-gradient(90deg,#5a2812 0 4%,#c8743f 4% 12%,#e09a68 40%,#c8743f 88%,#5a2812 96%)",
-  hex: "linear-gradient(90deg,#5a2812 0%,#8a4220 26%,#e8a678 26% 74%,#8a4220 74%,#5a2812 100%)",
-  oct: "linear-gradient(90deg,#5a2812 0%,#8a4220 18%,#c8743f 18% 32%,#eaa97b 32% 68%,#c8743f 68% 82%,#8a4220 82%,#5a2812 100%)",
-};
+/** Lengths are stored in mm but read better in metres. */
+const inMetres = (it: ScaleItem) => it.key === "length";
+const unitOf = (it: ScaleItem) => (inMetres(it) ? "m" : (it.range?.unit ?? ""));
+const show = (it: ScaleItem, v: number) => (inMetres(it) ? (v / 1000).toFixed(2) : v.toFixed(it.range?.decimals ?? 0));
 
-const SIZE_SYMBOL: Record<Profile, string> = { round: "Ø", oval: "Ø", square: "□", rect: "▭", hex: "⬡", oct: "⯃" };
+/** Round tick values inside [from, to]. */
+function niceTicks(from: number, to: number, count: number) {
+  const raw = (to - from) / count;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw;
+  const ticks: number[] = [];
+  for (let i = Math.ceil(from / step - 1e-6); i * step <= to + step * 1e-6; i++) ticks.push(Number((i * step).toPrecision(8)));
+  return ticks;
+}
 
 export default function SpecScalePreview({ config, title = "Size Range", eyebrow = "Dimensions" }: Props) {
   const baseId = useId();
-  const [activeKey, setActiveKey] = useState(config.items[0].key);
-  const [values, setValues] = useState<Record<string, number>>(() =>
+  const [picked, setValues] = useState<Record<string, number>>(() =>
     Object.fromEntries(config.items.map((i) => [i.key, i.range?.initial ?? 0])),
   );
 
-  const active = config.items.find((i) => i.key === activeKey) ?? config.items[0];
-  const range = active.range;
-  const value = values[active.key];
-  const pct = frac(active, value) * 100;
-  const stops = range?.stops;
-  const stopIdx = stops ? nearest(stops, value) : 0;
-  const coilSize = config.items.find((i) => i.visual === "coil");
-  const coilLen = config.items.find((i) => i.visual === "coil-length");
-  const coilTube = coilSize ? 3 + frac(coilSize, values[coilSize.key]) * 9 : 5;
-  const valueText = range ? `${fmt(value, range.decimals)} ${range.unit}` : active.headline;
-  const thickness = config.items.find((i) => i.key === "thickness");
-  const width = config.items.find((i) => i.key === "width");
+  // The bore is never picked directly: it is whatever the diameter and wall leave
+  const values: Record<string, number> = { ...picked, bore: picked.size - 2 * picked.wall };
+
+  const xItem = config.items.find((i) => i.key === config.x)!;
+  const yItem = config.items.find((i) => i.key === config.y)!;
+  const zItem = config.items.find((i) => i.key === config.z);
+  const axes = [xItem, yItem, ...(zItem ? [zItem] : [])];
+  const ranged = config.items.filter((i) => i.range);
+  const notes = config.items.filter((i) => !i.range);
+  const temperItem = config.items.find((i) => i.tempers);
+  const tempers = temperItem?.tempers;
+  const [temperIndex, setTemperIndex] = useState(() =>
+    Math.max(0, tempers?.findIndex((t) => t.code === temperItem?.initialTemper) ?? 0),
+  );
+  const temper = tempers?.[temperIndex];
+
+  /** Keep the size physically possible: a wall can't be thicker than the tube allows. */
+  const settle = (next: Record<string, number>, changed: string) => {
+    const wall = config.items.find((i) => i.key === "wall")?.range;
+    const size = config.items.find((i) => i.key === "size")?.range;
+    if (!wall || !size) return next;
+    const share = config.profile === "rect" || config.profile === "oval" ? 0.22 : 0.4;
+    if (next.wall <= next.size * share) return next;
+    if (changed === "wall") {
+      const needed = next.wall / share;
+      const fit = size.stops ? (size.stops.find((s) => s >= needed) ?? size.max) : Math.ceil(needed / size.step) * size.step;
+      return { ...next, size: clamp(Number(fit.toFixed(size.decimals)), size.min, size.max) };
+    }
+    const fit = Math.floor((next.size * share) / wall.step) * wall.step;
+    return { ...next, wall: clamp(Number(fit.toFixed(wall.decimals)), wall.min, wall.max) };
+  };
+
+  const setValue = (key: string, v: number) => setValues((prev) => settle({ ...prev, [key]: v }, key));
+  // While dragging, the size follows the pointer and the wall gives way
+  const setPoint = (x: number, y: number) =>
+    setValues((prev) => settle({ ...prev, [config.x]: x, ...(!yItem.derived && { [config.y]: y }) }, "size"));
+
+  const { metal } = config;
+  const sizeRange = config.items.find((i) => i.key === "size")?.range;
+  const wallRange = config.items.find((i) => i.key === "wall")?.range;
+  const hollow = sizeRange && wallRange;
 
   return (
-    <div className="grid border border-line bg-white lg:grid-cols-12">
-      {/* Spec list */}
-      <div className="flex flex-col p-6 sm:p-8 lg:col-span-5 lg:p-10">
-        <p className="eyebrow mb-3">{eyebrow}</p>
-        <h2 className="text-2xl font-bold text-ink sm:text-3xl">{title}</h2>
-        <p className="mt-3 max-w-sm text-[14px] leading-relaxed text-muted-foreground">
-          Select a dimension, then drag the slider to see the range to scale.
+    <div>
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-x-8 gap-y-2">
+        <div>
+          <p className="eyebrow mb-1">{eyebrow}</p>
+          <h2 className="text-2xl font-bold text-ink sm:text-3xl">{title}</h2>
+        </div>
+        <p className="text-[14px] leading-relaxed text-ink/70">
+          {zItem
+            ? `Drag the point, slide the diamond for ${zItem.label.toLowerCase()}, or use the sliders.`
+            : "Drag the point on the graph, or use the sliders, to see the size range."}
         </p>
-
-        <ul className="mt-8 border-t border-line">
-          {config.items.map((it, i) => {
-            const open = it.key === active.key;
-            const panelId = `${baseId}-${it.key}`;
-            return (
-              <li key={it.key} className="border-b border-line">
-                <button
-                  type="button"
-                  aria-expanded={open}
-                  aria-controls={panelId}
-                  onClick={() => setActiveKey(it.key)}
-                  className={cn(
-                    "group block w-full border-l-2 px-4 py-4 text-left transition-colors sm:px-5",
-                    open ? "border-copper bg-paper" : "border-transparent hover:bg-paper/60",
-                  )}
-                >
-                  <span className="flex items-baseline gap-4">
-                    <span className={cn("font-mono text-[11px]", open ? "text-copper-dark" : "text-steel")}>
-                      {String(i + 1).padStart(2, "0")}
-                    </span>
-                    <span className="flex-1 font-heading text-[15px] font-semibold text-ink">{it.label}</span>
-                    <span className={cn("font-mono text-[12px]", open ? "text-copper-dark" : "text-steel")}>{it.headline}</span>
-                  </span>
-                  {open && (
-                    <span id={panelId} className="mt-2 block pl-[calc(11px+1rem+0.25rem)] text-[14px] leading-relaxed text-muted-foreground">
-                      {it.description}
-                    </span>
-                  )}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
       </div>
 
-      {/* Drawing panel */}
-      <div className="corner-marks relative isolate flex h-[400px] flex-col justify-between overflow-hidden bg-ink p-5 text-white sm:h-[480px] sm:p-8 lg:col-span-7 lg:h-auto lg:min-h-[520px]">
-        <div className="tech-grid absolute inset-0 -z-10" aria-hidden />
-        <div className="absolute -right-32 -top-32 -z-10 h-80 w-80 rounded-full bg-copper/15 blur-3xl" aria-hidden />
-
-        <div className="relative z-10 flex items-start justify-between gap-4">
-          <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-white/55">Scale Preview · {active.label}</span>
-          <span className="text-right" aria-live="polite">
-            {range ? (
-              <>
-                <span className="font-mono text-3xl font-medium leading-none text-white sm:text-4xl">{fmt(value, range.decimals)}</span>
-                <span className="ml-1.5 font-mono text-sm text-copper">{range.unit}</span>
-                <span className="mt-1 block font-mono text-[10px] uppercase tracking-[0.18em] text-white/45">
-                  {range.suffix}
-                  {stops && range.stopLabels && <span className="text-copper"> · {range.stopLabels[stopIdx]}</span>}
-                </span>
-              </>
-            ) : (
-              <span className="font-mono text-xl text-white">{active.headline}</span>
-            )}
-          </span>
-        </div>
-
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden>
-          {active.visual === "side" && <SidePreview profile={config.profile} f={frac(active, value)} marking={config.marking} label={valueText} />}
-          {active.visual === "section" && <SectionPreview profile={config.profile} f={frac(active, value)} />}
-          {active.visual === "length" && range && <LengthPreview length={value} max={range.max} marking={config.marking} />}
-          {active.visual === "temper" && <TemperPreview />}
-          {active.visual === "coil" && <CoilPreview tube={coilTube} outer={0.55 + frac(active, value) * 0.45} />}
-          {active.visual === "coil-length" && <CoilPreview tube={coilTube} outer={0.35 + frac(active, value) * 0.65} />}
-          {active.visual === "coil-temper" && <CoilPreview tube={coilTube} outer={coilLen ? 0.35 + frac(coilLen, values[coilLen.key]) * 0.65 : 0.8} tail />}
-          {(active.visual === "plate-thickness" || active.visual === "plate-width") && (
-            <PlatePreview
-              t={thickness ? frac(thickness, values.thickness) : 0.3}
-              w={width ? frac(width, values.width) : 0.5}
-              focus={active.visual === "plate-thickness" ? "t" : "w"}
-              label={valueText}
-            />
-          )}
-        </div>
-
-        {/* Slider */}
-        <div className={cn("relative z-10 w-full transition-opacity duration-300", !range && "pointer-events-none opacity-0")}>
-          <div className="relative mt-6 flex h-10 items-center">
-            <div className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 bg-white/15">
-              <div className="h-full bg-gradient-to-r from-copper-dark to-copper" style={{ width: `${pct}%` }} />
-            </div>
-            {/* ticks: one per standard size, otherwise quarters */}
-            {(stops ? stops.map((_, i) => (i / (stops.length - 1)) * 100) : [0, 25, 50, 75, 100]).map((t) => (
-              <span key={t} className="absolute top-1/2 h-2.5 w-px -translate-y-1/2 bg-white/25" style={{ left: `${t}%` }} aria-hidden />
-            ))}
-            <input
-              type="range"
-              min={stops ? 0 : (range?.min ?? 0)}
-              max={stops ? stops.length - 1 : (range?.max ?? 1)}
-              step={stops ? 1 : (range?.step ?? 1)}
-              value={stops ? stopIdx : range ? value : 0}
-              disabled={!range}
-              tabIndex={range ? 0 : -1}
-              aria-label={`${active.label} preview`}
-              aria-valuetext={valueText}
-              onChange={(e) => {
-                const n = Number(e.target.value);
-                setValues((v) => ({ ...v, [active.key]: stops ? stops[n] : n }));
-              }}
-              className="peer relative z-20 h-10 w-full cursor-pointer opacity-0"
-            />
-            <div
-              className="pointer-events-none absolute top-1/2 z-10 h-4 w-4 rotate-45 border-2 border-ink bg-copper shadow-[0_0_0_4px_hsl(var(--copper)/0.25)] peer-focus-visible:ring-2 peer-focus-visible:ring-white peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-ink"
-              style={{ left: `${pct}%`, transform: "translate(-50%, -50%) rotate(45deg)" }}
-            />
-          </div>
-          {stops ? (
-            <div className="relative mt-1 h-9 font-mono text-[10px] sm:text-[12px]">
-              {stops.map((st, i) => (
-                <span
-                  key={st}
-                  className={cn(
-                    "absolute top-0 -translate-x-1/2 text-center leading-tight",
-                    i === stopIdx ? "text-copper" : "text-white/45",
-                    i % 2 === 1 && "max-sm:hidden",
-                  )}
-                  style={{ left: `${(i / (stops.length - 1)) * 100}%` }}
-                >
-                  {st.toFixed(2)}
-                  {range?.stopLabels && <span className="block text-[9px] text-white/35 sm:text-[10px]">{range.stopLabels[i]}</span>}
-                </span>
-              ))}
-            </div>
-          ) : (
-          <div className="mt-1 flex items-center justify-between font-mono text-[12px] text-white/50 sm:text-[13px]">
-            <span>
-              {range && fmt(range.min, range.decimals)} {range?.unit}
-            </span>
-            <span>
-              {range && fmt(range.max, range.decimals)} {range?.unit}
-            </span>
-          </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- Drawings ---------- */
-
-function Marking({ text, vertical = false, size }: { text: string; vertical?: boolean; size: number }) {
-  return (
-    <span
-      className="whitespace-nowrap font-mono font-semibold uppercase tracking-[0.18em] text-[#2b1206]/70"
-      style={{ fontSize: size, writingMode: vertical ? "vertical-rl" : undefined }}
-    >
-      {text}
-    </span>
-  );
-}
-
-/** Side elevation: a vertical bar whose width follows the size, with a dimension line across it. */
-function SidePreview({ profile, f, marking, label }: { profile: Profile; f: number; marking: string; label: string }) {
-  const w = `calc(12px + ${f} * min(150px, 24vw))`;
-  const px = 12 + f * 150;
-  return (
-    <div className="relative flex h-full items-center justify-center">
       <div
-        className="relative flex h-full items-center justify-center overflow-hidden transition-[width] duration-150 ease-out"
-        style={{
-          width: w,
-          background: SIDE_SURFACE[profile],
-          maskImage: "linear-gradient(180deg,transparent 0%,#000 16%,#000 84%,transparent 100%)",
-          WebkitMaskImage: "linear-gradient(180deg,transparent 0%,#000 16%,#000 84%,transparent 100%)",
-        }}
+        className={cn(
+          "grid border border-beige-line bg-beige-light lg:grid-cols-12",
+          hollow && "xl:grid-cols-[300px_minmax(0,1fr)_250px]",
+        )}
       >
-        {px > 30 && <Marking text={marking} vertical size={Math.min(12, Math.max(8, px / 9))} />}
-      </div>
-      {/* dimension line */}
-      <div className="absolute top-[24%] transition-[width] duration-150 ease-out" style={{ width: w }}>
-        <span className="relative block h-px w-full bg-white/80">
-          <span className="absolute -left-px -top-2 h-4 w-px bg-white/80" />
-          <span className="absolute -right-px -top-2 h-4 w-px bg-white/80" />
-          <span className="absolute left-full top-1/2 ml-2 h-px w-5 bg-white/40" />
-          <span className="absolute left-full top-1/2 ml-8 -translate-y-1/2 whitespace-nowrap font-mono text-[11px] text-copper">
-            {SIZE_SYMBOL[profile]} {label}
-          </span>
-        </span>
-      </div>
-    </div>
-  );
-}
+        {/* Graph */}
+        <div className={cn("min-w-0 p-2 sm:p-4 lg:order-2 lg:col-span-8", hollow && "xl:col-span-1")}>
+          {tempers && <TemperPicker options={tempers} value={temperIndex} onChange={setTemperIndex} metal={metal} />}
+          <Graph
+            config={config}
+            temper={temper}
+            values={values}
+            xItem={xItem}
+            yItem={yItem}
+            zItem={zItem}
+            onMove={setPoint}
+            onDepth={(z) => zItem && setValue(zItem.key, z)}
+          />
+        </div>
 
-/** Outer and inner outline of the profile, centred at (150,150). */
-function profilePath(profile: Profile, a: number, b: number) {
-  const c = 150;
-  if (profile === "round" || profile === "oval") {
-    return `M${c - a} ${c} a${a} ${b} 0 1 0 ${2 * a} 0 a${a} ${b} 0 1 0 ${-2 * a} 0Z`;
-  }
-  if (profile === "square" || profile === "rect") {
-    const r = Math.min(6, b / 6);
-    return `M${c - a + r} ${c - b} H${c + a - r} Q${c + a} ${c - b} ${c + a} ${c - b + r} V${c + b - r} Q${c + a} ${c + b} ${c + a - r} ${c + b} H${c - a + r} Q${c - a} ${c + b} ${c - a} ${c + b - r} V${c - b + r} Q${c - a} ${c - b} ${c - a + r} ${c - b}Z`;
-  }
-  const n = profile === "hex" ? 6 : 8;
-  // a = apothem (across flats / 2) → circumradius
-  const R = a / Math.cos(Math.PI / n);
-  const off = Math.PI / n;
-  const pts = Array.from({ length: n }, (_, i) => {
-    const ang = off + (i * 2 * Math.PI) / n;
-    return `${(c + R * Math.cos(ang)).toFixed(1)} ${(c + R * Math.sin(ang)).toFixed(1)}`;
-  });
-  return `M${pts.join(" L")}Z`;
-}
+        {/* Front view of the wall */}
+        {hollow && (
+          <div className="min-w-0 border-t border-beige-line lg:order-3 lg:col-span-12 xl:col-span-1 xl:border-l xl:border-t-0">
+            <WallFrontView config={config} size={values.size} wall={values.wall} sizeRange={sizeRange} wallRange={wallRange} />
+          </div>
+        )}
 
-/** Cross-section with the wall drawn in proportion across the range (indicative, not to absolute scale). */
-function SectionPreview({ profile, f }: { profile: Profile; f: number }) {
-  const [a, b] = profile === "rect" ? [125, 72] : profile === "oval" ? [125, 82] : [110, 110];
-  const t = 5 + f * (0.42 * b - 5);
-  return (
-    <div className="flex -translate-y-4 flex-col items-center">
-      <svg viewBox="0 0 300 300" className="h-[220px] w-[220px] sm:h-[280px] sm:w-[280px]">
-        <defs>
-          <linearGradient id="cu-section" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor="#f3b88c" />
-            <stop offset="0.35" stopColor="#d88a52" />
-            <stop offset="0.7" stopColor="#a5552a" />
-            <stop offset="1" stopColor="#5a2812" />
-          </linearGradient>
-        </defs>
-        {/* centre lines */}
-        <path d="M150 10 V290 M10 150 H290" stroke="hsl(var(--copper))" strokeOpacity={0.35} strokeDasharray="10 4 2 4" strokeWidth={1} />
-        <path
-          d={`${profilePath(profile, a, b)} ${profilePath(profile, a - t, b - t)}`}
-          fill="url(#cu-section)"
-          fillRule="evenodd"
-          stroke="#f3b88c"
-          strokeOpacity={0.5}
-          strokeWidth={1}
-        />
-      </svg>
-      <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.18em] text-white/45">Section A–A · Wall indicative</p>
-    </div>
-  );
-}
-
-/** Horizontal tube against a metre rule scaled to the maximum length. */
-function LengthPreview({ length, max, marking }: { length: number; max: number; marking: string }) {
-  const tickStep = max <= 3000 ? 500 : max <= 6000 ? 1000 : 2000;
-  const ticks = Array.from({ length: Math.floor(max / tickStep) + 1 }, (_, i) => i * tickStep);
-  const pct = (length / max) * 100;
-  return (
-    <div className="w-full max-w-xl -translate-y-4 px-6 sm:px-10">
-      <div className="relative h-7">
+        {/* Controls */}
         <div
-          className="absolute inset-y-0 left-0 flex items-center overflow-hidden pl-3 shadow-[0_10px_22px_-12px_rgba(0,0,0,0.8)] transition-[width] duration-150 ease-out"
-          style={{ width: `${pct}%`, background: "linear-gradient(180deg,#f3b88c 0%,#d88a52 22%,#b8652f 50%,#8a4220 78%,#4a200c 100%)" }}
+          className={cn(
+            "flex flex-col border-t border-beige-line lg:order-1 lg:col-span-4 lg:border-r lg:border-t-0",
+            hollow && "xl:col-span-1",
+          )}
         >
-          {pct > 45 && <Marking text={marking} size={9} />}
+          <div className="flex items-center gap-3 border-b border-beige-line px-5 py-3.5 sm:px-6">
+            <span
+              className="h-5 w-12 shrink-0"
+              style={{ background: `linear-gradient(180deg, ${metal.light}, ${metal.shine} 28%, ${metal.base} 60%, ${metal.deep})` }}
+              aria-hidden
+            />
+            <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-ink/75">{metal.name} finish</span>
+          </div>
+
+          <ul className="flex flex-1 flex-col divide-y divide-beige-line">
+            {ranged.map((it) => {
+              const r = it.range!;
+              const v = values[it.key];
+              const pct = frac(r, v) * 100;
+              const idx = r.stops ? nearest(r.stops, v) : 0;
+              const id = `${baseId}-${it.key}`;
+              const axis = ["X", "Y", "Z"][axes.indexOf(it)];
+              if (it.derived) {
+                return (
+                  <li key={it.key} className="px-5 py-4 sm:px-6">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="font-heading text-[15px] font-semibold text-ink">
+                        {it.label}
+                        {axis && <span className="ml-2 font-mono text-[11px] font-medium text-copper-dark">{axis} axis</span>}
+                      </span>
+                      <span className="whitespace-nowrap font-mono text-[17px] font-medium text-ink">
+                        {show(it, v)} <span className="text-[12px] text-ink/65">{unitOf(it)}</span>
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[13px] leading-relaxed text-ink/70">{it.description}</p>
+                  </li>
+                );
+              }
+              return (
+                <li key={it.key} className="flex flex-1 flex-col justify-center px-5 py-3.5 sm:px-6">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <label htmlFor={id} className="font-heading text-[15px] font-semibold text-ink">
+                      {it.heading}
+                    </label>
+                    <span className="whitespace-nowrap font-mono text-[13px] font-semibold text-copper-dark">{it.headline}</span>
+                  </div>
+                  <p className="font-mono text-[11px] text-ink/65">
+                    {[it.label !== it.heading && it.label, axis && `${axis} axis`].filter(Boolean).join(" · ")}
+                  </p>
+                  <div className="relative flex h-9 items-center">
+                    <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 bg-beige-line/70">
+                      <div
+                        className="h-full"
+                        style={{ width: `${pct}%`, background: `linear-gradient(90deg, ${metal.deep}, ${metal.base})` }}
+                      />
+                    </div>
+                    <input
+                      id={id}
+                      type="range"
+                      min={r.stops ? 0 : r.min}
+                      max={r.stops ? r.stops.length - 1 : r.max}
+                      step={r.stops ? 1 : r.step}
+                      value={r.stops ? idx : v}
+                      aria-valuetext={`${show(it, v)} ${unitOf(it)}`}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        setValue(it.key, r.stops ? r.stops[n] : n);
+                      }}
+                      className="peer relative z-20 h-9 w-full cursor-pointer opacity-0"
+                    />
+                    <span
+                      className="pointer-events-none absolute top-1/2 z-10 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rotate-45 border-2 border-beige-light peer-focus-visible:ring-2 peer-focus-visible:ring-ink"
+                      style={{ left: `${pct}%`, background: metal.deep }}
+                      aria-hidden
+                    />
+                  </div>
+                  <div className="flex items-baseline justify-between font-mono text-[11px] text-ink/65">
+                    <span>Selected</span>
+                    <span className="text-[13px] font-semibold text-ink">
+                      {show(it, v)} {unitOf(it)}
+                      {r.stopLabels && ` · ${r.stopLabels[idx]}`}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+            {notes.map((it) => (
+              <li key={it.key} className="px-5 py-4 sm:px-6">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="font-heading text-[15px] font-semibold text-ink">{it.label}</span>
+                  <span className="font-mono text-[13px] text-copper-dark">{it.tempers && temper ? `${temper.code} · ${temper.name}` : it.headline}</span>
+                </div>
+                <p className="mt-1 text-[13px] leading-relaxed text-ink/70">{it.tempers && temper ? temper.description : it.description}</p>
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
-      <div className="relative mt-4 h-6 border-t border-white/30">
-        {ticks.map((t) => (
-          <span key={t} className="absolute top-0 flex -translate-x-1/2 flex-col items-center" style={{ left: `${(t / max) * 100}%` }}>
-            <span className="h-2 w-px bg-white/40" />
-            <span className="mt-1 whitespace-nowrap font-mono text-[10px] text-white/50">{t / 1000} m</span>
-          </span>
-        ))}
-      </div>
     </div>
   );
+}
+
+/* ---------- Graph ---------- */
+
+interface GraphProps {
+  config: ScaleConfig;
+  temper?: TemperOption;
+  values: Record<string, number>;
+  xItem: ScaleItem;
+  yItem: ScaleItem;
+  /** Depth axis. Without one the graph is drawn flat. */
+  zItem?: ScaleItem;
+  onMove: (x: number, y: number) => void;
+  onDepth: (z: number) => void;
 }
 
 /**
- * Pancake coil seen from above: an Archimedean spiral of tube.
- * `tube` = drawn tube width (px, follows O.D.); `outer` = 0–1 share of the maximum coil radius (follows length).
- * `tail` uncoils the outer end in a soft curve to show the annealed temper.
+ * Oblique 3D graph: X runs right, Y runs up and Z runs back into the page (up and to the right).
+ * X and Y are read on the front edges; Z is read on the right-hand edge of the floor.
+ * The product stays at the front. A plate runs back to its length; a tube's wall is drawn on the tube
+ * itself and as a solid bar, to scale, along Z.
  */
-function CoilPreview({ tube, outer, tail = false }: { tube: number; outer: number; tail?: boolean }) {
-  const c = 150;
-  const r0 = 34;
-  const rMax = 30 + outer * 92;
-  const pitch = tube + 1.2;
-  const turns = Math.max(1.2, (rMax - r0) / pitch);
-  const thetaEnd = turns * 2 * Math.PI;
-  // Rotate so the outer end sits at the top of the coil, heading right
-  const phase = -Math.PI / 2 - thetaEnd;
-  const pts: string[] = [];
-  for (let th = 0; th <= thetaEnd + 0.001; th += 0.12) {
-    const r = r0 + (pitch * th) / (2 * Math.PI);
-    pts.push(`${(c + r * Math.cos(th + phase)).toFixed(1)} ${(c + r * Math.sin(th + phase)).toFixed(1)}`);
-  }
-  const rEnd = r0 + (pitch * thetaEnd) / (2 * Math.PI);
-  pts.push(`${c} ${(c - rEnd).toFixed(1)}`);
-  let d = `M${pts.join(" L")}`;
-  if (tail) {
-    const y = c - rEnd;
-    d += ` C${c + 80} ${y.toFixed(1)} ${c + 140} ${(y + 20).toFixed(1)} ${c + 170} ${(y + 90).toFixed(1)}`;
-  }
+function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }: GraphProps) {
+  const uid = useId().replace(/:/g, "");
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragging = useRef<"point" | "depth" | null>(null);
+  const [W, setW] = useState(760);
+
+  // Drawn in real pixels (not a scaled viewBox) so the axis text stays readable on phones
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([entry]) => setW(Math.max(260, Math.round(entry.contentRect.width))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const small = W < 520;
+  const { drawing, profile, metal, surface } = config;
+  const xr = xItem.range!;
+  const yr = yItem.range!;
+  const zr = zItem?.range;
+  const xv = values[xItem.key];
+  const yv = values[yItem.key];
+  const zv = zItem ? values[zItem.key] : 0;
+
+  const H = small ? (zr ? 370 : 330) : 420;
+  const left = small ? 48 : 60;
+  const right = W - 10;
+  const top = 14;
+  const bottom = H - 54;
+
+  // Full depth of the box on screen
+  const Dx = zr ? (small ? 62 : 150) : 0;
+  const Dy = zr ? (small ? 38 : 88) : 0;
+
+  /**
+   * "Lying" products (tubes, rods, plates) start at the origin and are measured by the axes themselves,
+   * so those axes start at zero. The others are drawn around the plotted point and need room on every side.
+   */
+  const lying = drawing === "tube" || drawing === "rod" || drawing === "plate";
+  const glyph = zr ? (small ? 32 : 54) : small ? 46 : 76;
+
+  // Front face of the box
+  const xEnd = zr ? right - Dx - (small ? 46 : 56) : right;
+  const yEnd = zr ? top + Dy + (small ? 28 : 42) : top;
+  const xA = lying ? left : left + glyph + 8;
+  const xB = lying ? (zr ? xEnd : right - (small ? 56 : 110)) : xEnd - glyph * (zr ? 0.6 : 1) - 8;
+  const yA = lying ? bottom : bottom - glyph - 8;
+  const yB = lying ? (zr ? yEnd : top + (small ? 56 : 84)) : yEnd + glyph * (zr ? 0.6 : 1) + 8;
+
+  const x0 = lying ? 0 : xr.min;
+  const y0 = lying ? 0 : yr.min;
+  const toX = (v: number) => xA + (xr.stops ? frac(xr, v) : (v - x0) / (xr.max - x0)) * (xB - xA);
+  const toY = (v: number) => yA - ((v - y0) / (yr.max - y0)) * (yA - yB);
+  /** Depth of a Z value, 0 (front) to 1 (back) */
+  const toZ = (v: number) => (zr ? v / zr.max : 0);
+
+  const px = toX(xv);
+  const py = toY(yv);
+  const d = toZ(zv);
+  // Where the selected Z value meets its scale
+  const zx = xEnd + d * Dx;
+  const zy = bottom - d * Dy;
+
+  const snapTo = (r: ScaleRange, v: number) =>
+    clamp(Number((r.min + Math.round((v - r.min) / r.step) * r.step).toFixed(r.decimals)), r.min, r.max);
+
+  const moveTo = (e: PointerEvent) => {
+    const box = svgRef.current!.getBoundingClientRect();
+    const mx = e.clientX - box.left;
+    const my = e.clientY - box.top;
+    if (dragging.current === "depth" && zr) {
+      const t = ((mx - xEnd) * Dx + (bottom - my) * Dy) / (Dx * Dx + Dy * Dy);
+      onDepth(snapTo(zr, t * zr.max));
+      return;
+    }
+    const tx = (mx - xA) / (xB - xA);
+    const ty = (yA - my) / (yA - yB);
+    const x = xr.stops
+      ? xr.stops[clamp(Math.round(tx * (xr.stops.length - 1)), 0, xr.stops.length - 1)]
+      : snapTo(xr, x0 + tx * (xr.max - x0));
+    onMove(x, snapTo(yr, y0 + ty * (yr.max - y0)));
+  };
+
+  const onDown = (e: PointerEvent<SVGSVGElement>) => {
+    // On touch only a handle starts a drag, so the page can still be scrolled over the graph
+    const handle = (e.target as Element).getAttribute("data-handle");
+    if (e.button !== 0 || (e.pointerType !== "mouse" && !handle)) return;
+    e.preventDefault();
+    dragging.current = handle === "depth" ? "depth" : "point";
+    e.currentTarget.setPointerCapture(e.pointerId);
+    // Grabbing a handle shouldn't nudge it; clicking elsewhere jumps to that spot
+    if (!handle) moveTo(e);
+  };
+  const stop = () => {
+    dragging.current = null;
+  };
+
+  const xTicks = xr.stops
+    ? xr.stops.map((s, i) => ({ v: s, label: xr.stopLabels?.[i] ?? String(s) }))
+    : niceTicks(x0, xr.max, small ? 4 : 7).map((v) => ({ v, label: inMetres(xItem) ? String(v / 1000) : String(v) }));
+  const yTicks = niceTicks(y0, yr.max, small ? 4 : 6);
+  const zTicks = zr ? niceTicks(0, zr.max, small ? 2 : 4) : [];
+
+  const fs = small ? 10 : 12;
+  // Standard sizes are evenly spaced, so label only as many as fit side by side
+  const xEvery = xr.stops ? Math.ceil((5.5 * fs * 0.6) / ((xB - xA) / (xr.stops.length - 1))) : 1;
+
+  const xText = `${show(xItem, xv)} ${unitOf(xItem)}`;
+  const yText = show(yItem, yv);
+  const zText = zItem ? show(zItem, zv) : "";
+  const chipW = (t: string) => t.length * (small ? 6.1 : 7.3) + 12;
+  const xChip = chipW(xText);
+  const yChip = chipW(yText);
+  const zChip = chipW(zText);
+  const xChipX = clamp(px - xChip / 2, left, xEnd - xChip);
+
+  const grid = small ? 18 : 24;
+  const sizeRange = config.items.find((i) => i.key === "size")?.range;
+  const sizeF = frac(sizeRange, values.size);
+  const wallRange = config.items.find((i) => i.key === "wall")?.range;
+  // True proportion of the size, but never thinner than can be seen: a 3 mm wall on a 159 mm tube would be a hairline
+  const narrow = profile === "rect" || profile === "oval";
+  const wallShare = wallRange ? Math.max(values.wall / values.size, 0.03 + frac(wallRange, values.wall) * (narrow ? 0.12 : 0.17)) : 0;
+  const other = (key: string) => config.items.find((i) => i.key === key)?.range;
+
+  // Wall callout: points at the wall on the tube, or at a magnified end where the tube is too small to show it
+  const h = bottom - py;
+  const lens = wallRange && (drawing === "coil" || drawing === "u-bend" || (drawing === "tube" && h < 70));
+  const lensR = small ? 21 : 32;
+  const ringR = glyph * (0.45 + 0.55 * sizeF);
+  const wallLabel = wallRange ? `${small ? "" : "Wall "}${zText}${small ? "" : " mm"}` : "";
+  const wallW = chipW(wallLabel);
+  const tip = lying ? px + wallPoint(profile, h, wallShare).x : px + (drawing === "ring" ? ringR * (1 - wallShare) : glyph * 0.8);
+  const tipY = lying ? bottom - wallPoint(profile, h, wallShare).y : py;
+  const lensX = Math.min(tip + lensR + 22, W - lensR - 4);
+  // Kept above the Z value so the two never overlap
+  const calloutY = lens ? Math.min(tipY, zy - lensR - 18) : Math.min(tipY, zy - 26);
+  const labelX = lens ? clamp(lensX - wallW / 2, left, W - wallW - 2) : Math.min(tip + 34, W - wallW - 2);
+  const labelY = lens ? calloutY - lensR - 13 : calloutY;
+
+  const backX = left + Dx;
+  const backY = bottom - Dy;
+  const line = "hsl(var(--beige-line))";
+  const ink = "hsl(var(--ink))";
+
   return (
-    <svg viewBox={tail ? "0 0 360 300" : "0 0 300 300"} className={cn("-translate-y-4", tail ? "h-[240px] w-[288px] sm:h-[300px] sm:w-[360px]" : "h-[240px] w-[240px] sm:h-[300px] sm:w-[300px]")} role="presentation">
-      <g fill="none" strokeLinecap="round" strokeLinejoin="round">
-        <path d={d} stroke="#2a1206" strokeWidth={tube + 1.2} />
-        <path d={d} stroke="#b8652f" strokeWidth={tube} />
-        <path d={d} stroke="#e8a678" strokeWidth={Math.max(0.8, tube * 0.45)} transform="translate(-0.6 -0.6)" />
-        <path d={d} stroke="#fbd5b5" strokeWidth={Math.max(0.4, tube * 0.12)} strokeOpacity={0.8} transform="translate(-1 -1)" />
-      </g>
-      {tail && (
-        <text x={c + 60} y={c - rEnd - 18} fontFamily="ui-monospace, monospace" fontSize={11} fill="rgba(255,255,255,0.55)">
-          Bends by hand
+    <div ref={wrapRef} className="w-full overflow-hidden">
+      <svg
+        ref={svgRef}
+        width={W}
+        height={H}
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label={
+          `${zItem ? "3D graph" : "Graph"} of ${[xItem, yItem, zItem].flatMap((i) => (i ? [i.label.toLowerCase()] : [])).join(", ")}. ` +
+          `Selected: ${xText} by ${yText} ${unitOf(yItem)}${zItem ? ` by ${zText} ${unitOf(zItem)}` : ""}.`
+        }
+        className="block cursor-crosshair select-none"
+        onPointerDown={onDown}
+        onPointerMove={(e) => dragging.current && moveTo(e)}
+        onPointerUp={stop}
+        onPointerCancel={stop}
+      >
+        <defs>
+          <pattern id={`${uid}grid`} x={backX} y={backY} width={grid} height={grid} patternUnits="userSpaceOnUse">
+            <path d={`M${grid} 0H0V${grid}`} fill="none" stroke={line} strokeOpacity={0.3} />
+          </pattern>
+          <clipPath id={`${uid}plot`}>
+            {/* Nothing is drawn below the floor or left of the side wall */}
+            <rect x={left} y={0} width={W - left} height={bottom} />
+          </clipPath>
+          <linearGradient id={`${uid}body`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor={metal.deep} />
+            <stop offset="0.1" stopColor={metal.base} />
+            <stop offset="0.26" stopColor={metal.light} />
+            <stop offset="0.34" stopColor={metal.shine} />
+            <stop offset="0.44" stopColor={metal.light} />
+            <stop offset="0.66" stopColor={metal.base} />
+            <stop offset="0.9" stopColor={metal.deep} />
+            <stop offset="1" stopColor={metal.dark} />
+          </linearGradient>
+          <linearGradient id={`${uid}face`} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor={metal.shine} />
+            <stop offset="0.45" stopColor={metal.light} />
+            <stop offset="1" stopColor={metal.base} />
+          </linearGradient>
+          <linearGradient id={`${uid}bore`} x1="0" y1="0" x2="1" y2="0.6">
+            <stop offset="0" stopColor={metal.dark} />
+            <stop offset="0.6" stopColor={metal.deep} />
+            <stop offset="1" stopColor={metal.base} />
+          </linearGradient>
+          <linearGradient id={`${uid}sheet`} x1="0" y1="1" x2="1" y2="0">
+            <stop offset="0" stopColor={metal.base} />
+            <stop offset="0.4" stopColor={metal.light} />
+            <stop offset="0.55" stopColor={metal.shine} />
+            <stop offset="0.7" stopColor={metal.light} />
+            <stop offset="1" stopColor={metal.base} />
+          </linearGradient>
+        </defs>
+
+        {/* Back wall, side wall and floor */}
+        <rect x={backX} y={yEnd - Dy} width={xEnd - left} height={bottom - yEnd} fill={`url(#${uid}grid)`} />
+        {zr && (
+          <g stroke={line}>
+            <path d={poly([[left, bottom], [backX, backY], [backX, yEnd - Dy], [left, yEnd]])} fill="hsl(var(--beige))" fillOpacity={0.45} />
+            <path d={poly([[left, bottom], [xEnd, bottom], [xEnd + Dx, backY], [backX, backY]])} fill="hsl(var(--beige))" fillOpacity={0.85} />
+            <path d={`M${backX} ${yEnd - Dy}H${xEnd + Dx}V${backY}`} fill="none" />
+          </g>
+        )}
+        <g stroke={line} strokeOpacity={0.75} fill="none">
+          {xTicks.map((t) => (
+            <path key={t.v} d={`M${toX(t.v)} ${bottom}l${Dx} ${-Dy}V${yEnd - Dy}`} />
+          ))}
+          {yTicks.map((t) => (
+            <path key={t} d={`M${left} ${toY(t)}l${Dx} ${-Dy}H${xEnd + Dx}`} />
+          ))}
+          {zTicks.map((t) => (
+            <path key={t} d={`M${left + toZ(t) * Dx} ${yEnd - toZ(t) * Dy}V${bottom - toZ(t) * Dy}H${xEnd + toZ(t) * Dx}`} />
+          ))}
+        </g>
+        {zr && <path d={`M${left} ${bottom}L${backX} ${backY}`} stroke={ink} strokeWidth={1.5} />}
+
+        {/* Available sizes */}
+        <g stroke={metal.deep} strokeOpacity={0.6} strokeDasharray="5 4">
+          {yItem.derived ? (
+            // Bore follows from the diameter and wall, so it is a line rather than an area
+            <path
+              d={`M${(xr.stops ?? [xr.min, xr.max]).map((s) => `${toX(s).toFixed(1)} ${toY(Math.max(yr.min, s - 2 * values.wall)).toFixed(1)}`).join("L")}`}
+              fill="none"
+              strokeOpacity={1}
+              strokeWidth={1.5}
+            />
+          ) : (
+            <>
+              <rect
+                x={toX(xr.min)}
+                y={toY(yr.max)}
+                width={toX(xr.max) - toX(xr.min)}
+                height={toY(yr.min) - toY(yr.max)}
+                fill={metal.light}
+                fillOpacity={0.16}
+              />
+              <text
+                x={toX(xr.max) - 6}
+                y={lying ? toY(yr.max) + (zr ? 15 : -7) : toY(yr.min) - 7}
+                textAnchor="end"
+                fontFamily={MONO}
+                fontSize={small ? 9 : 11}
+                fill="hsl(var(--copper-dark))"
+                stroke="none"
+              >
+                Available range
+              </text>
+            </>
+          )}
+        </g>
+
+        {/* Z value carried across the floor; for a wall, the strip it covers */}
+        {zr && (
+          <>
+            {wallRange && (
+              <path d={poly([[left, bottom], [xEnd, bottom], [zx, zy], [left + d * Dx, zy]])} fill={metal.base} fillOpacity={0.3} />
+            )}
+            <path d={`M${left + d * Dx} ${zy}H${zx}`} fill="none" stroke={ink} strokeOpacity={0.7} strokeDasharray="4 4" />
+          </>
+        )}
+
+        {/* Product */}
+        <g clipPath={`url(#${uid}plot)`}>
+          {(drawing === "tube" || drawing === "rod") && (
+            <LyingTube
+              uid={uid}
+              metal={metal}
+              profile={profile}
+              surface={surface}
+              x0={left}
+              x1={px}
+              y0={bottom}
+              h={h}
+              wall={drawing === "rod" ? null : wallShare}
+              marking={config.marking}
+            />
+          )}
+          {drawing === "plate" && (
+            <Plate uid={uid} metal={metal} x0={left} x1={px} y0={bottom} y1={py} dx={zr ? d * Dx : small ? 32 : 64} dy={zr ? d * Dy : small ? 19 : 38} />
+          )}
+          {!lying && (
+            <path d={`M${left} ${py}H${px}V${bottom}`} fill="none" stroke={ink} strokeOpacity={0.6} strokeDasharray="4 4" />
+          )}
+          {drawing === "ring" && <Ring uid={uid} metal={metal} cx={px} cy={py} r={ringR} wall={wallShare} />}
+          {drawing === "coil" && (
+            <Coil
+              metal={metal}
+              cx={px}
+              cy={py}
+              R={glyph * (other("coil-length") ? 0.55 + 0.45 * frac(other("coil-length"), values["coil-length"]) : 1)}
+              r0={glyph * 0.3}
+              tube={glyph * (0.04 + 0.1 * sizeF)}
+            />
+          )}
+          {drawing === "u-bend" && (
+            <UBend metal={metal} cx={px} cy={py} s={glyph} tube={glyph * (0.1 + 0.4 * sizeF)} leg={frac(other("length"), values.length)} />
+          )}
+        </g>
+
+        {/* Guides from the plotted corner of the product */}
+        {lying && (
+          <path
+            d={`M${left} ${py}H${px}V${bottom}`}
+            fill="none"
+            stroke={ink}
+            strokeOpacity={0.7}
+            strokeDasharray="4 4"
+            pointerEvents="none"
+          />
+        )}
+
+        {/* Wall callout, with a magnified end when the product is too small to show its wall */}
+        {wallRange && (
+          <g pointerEvents="none">
+            <path
+              d={lens ? `M${tip} ${tipY}L${lensX} ${calloutY}` : `M${tip} ${tipY}L${labelX} ${labelY}`}
+              stroke={ink}
+              strokeWidth={1.5}
+            />
+            <circle cx={tip} cy={tipY} r={2.5} fill={ink} />
+            {lens && (
+              <>
+                <circle cx={lensX} cy={calloutY} r={lensR} fill="hsl(var(--beige-light))" stroke={ink} strokeWidth={1.75} />
+                <path
+                  transform={`translate(${lensX} ${calloutY}) scale(${(lensR * 0.8) / 100}) translate(${-OUTLINE_CENTRE} ${-OUTLINE_CENTRE})`}
+                  d={endPath(profile, wallShare)}
+                  fill={`url(#${uid}face)`}
+                  fillRule="evenodd"
+                  stroke={metal.deep}
+                  strokeWidth={3}
+                />
+              </>
+            )}
+            <rect x={labelX} y={labelY - 10} width={wallW} height={20} fill={metal.dark} />
+            <text x={labelX + wallW / 2} y={labelY + 4} textAnchor="middle" fontFamily={MONO} fontSize={fs} fontWeight={600} fill="#fff">
+              {wallLabel}
+            </text>
+          </g>
+        )}
+
+        {/* Axes */}
+        <g stroke={ink} strokeWidth={1.75} fill="none">
+          <path d={`M${left} ${(zr ? yEnd : top) - 4}V${bottom}H${xEnd + 2}`} />
+          <path d={`M${left - 4} ${(zr ? yEnd : top) + 4}L${left} ${(zr ? yEnd : top) - 4}l4 8`} />
+          {zr ? (
+            <>
+              <path d={`M${xEnd} ${bottom}l${Dx} ${-Dy}`} />
+              <path d={`M${xEnd + Dx - 9} ${backY + 0.5}L${xEnd + Dx} ${backY}l-5 7.5`} />
+            </>
+          ) : (
+            <path d={`M${right - 6} ${bottom - 4}L${right + 2} ${bottom}l-8 4`} />
+          )}
+        </g>
+        <g fontFamily={MONO} fontSize={fs} fill={ink} fillOpacity={0.75}>
+          {xTicks.map((t, i) => {
+            const x = toX(t.v);
+            const half = (t.label.length * fs * 0.6) / 2 + 3;
+            const crowded = i % xEvery !== 0;
+            const covered = crowded || (x + half > xChipX && x - half < xChipX + xChip);
+            return (
+              <g key={t.v}>
+                <path d={`M${x} ${bottom}v5`} stroke={ink} />
+                {!covered && (
+                  <text x={x} y={bottom + 19} textAnchor="middle">
+                    {t.label}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+          {yTicks.map((t) => (
+            <g key={t}>
+              <path d={`M${left} ${toY(t)}h-5`} stroke={ink} />
+              {Math.abs(toY(t) - py) > 16 && (
+                <text x={left - 9} y={toY(t) + 4} textAnchor="end">
+                  {zr && inMetres(yItem) ? t / 1000 : t}
+                </text>
+              )}
+            </g>
+          ))}
+          {zTicks.map((t) => {
+            const x = xEnd + toZ(t) * Dx;
+            const y = bottom - toZ(t) * Dy;
+            return (
+              <g key={t}>
+                <path d={`M${x} ${y}h5`} stroke={ink} />
+                {/* The zero would sit on top of the X scale */}
+                {t > 0 && Math.abs(y - zy) > 16 && (
+                  <text x={x + 9} y={y + 4}>
+                    {zItem && inMetres(zItem) ? t / 1000 : t}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </g>
+        <g fontFamily={MONO} fontSize={fs} fontWeight={600} fill="hsl(var(--copper-dark))">
+          <text x={zr ? 4 : left + 12} y={zr ? top : top + 10}>
+            ↑ Y · {yItem.label} ({unitOf(yItem)})
+          </text>
+          <text x={zItem ? 4 : right} y={H - 8} textAnchor={zItem ? "start" : "end"}>
+            X · {small && zItem ? xItem.label.replace("Outside Diameter", "O.D.") : xItem.label} ({xr.stops ? "inch" : unitOf(xItem)}) →
+          </text>
+          {zItem && (
+            <text x={right} y={H - 8} textAnchor="end">
+              Z · {zItem.label} ({unitOf(zItem)}) ↗
+            </text>
+          )}
+        </g>
+
+        {wallRange && (
+          <text x={right} y={top} textAnchor="end" fontFamily={MONO} fontSize={small ? 9 : 11} fill={ink} fillOpacity={0.7}>
+            Wall enlarged · not to scale
+          </text>
+        )}
+        {temper && (
+          <text x={right} y={top + (small ? 13 : 17)} textAnchor="end" fontFamily={MONO} fontSize={small ? 10 : 12} fontWeight={600} fill="hsl(var(--copper-dark))">
+            Temper · {temper.code} {temper.name}
+          </text>
+        )}
+
+        {/* The wall itself: a solid bar, to scale on the Z axis */}
+        {wallRange && (
+          <Plate uid={uid} metal={metal} x0={xEnd - (small ? 8 : 12)} x1={xEnd} y0={bottom} y1={bottom - (small ? 8 : 12)} dx={d * Dx} dy={d * Dy} />
+        )}
+
+        {/* Selected values, on the axes */}
+        <g fontFamily={MONO} fontSize={fs} fontWeight={600} fill="#fff" pointerEvents="none">
+          <rect x={xChipX} y={bottom + 5} width={xChip} height={20} fill={ink} />
+          <text x={xChipX + xChip / 2} y={bottom + 19} textAnchor="middle">
+            {xText}
+          </text>
+          <rect x={left - 5 - yChip} y={py - 10} width={yChip} height={20} fill={ink} />
+          <text x={left - 5 - yChip / 2} y={py + 4} textAnchor="middle">
+            {yText}
+          </text>
+          {zr && (
+            <>
+              <rect x={zx + 10} y={zy - 10} width={zChip} height={20} fill={ink} />
+              <text x={zx + 10 + zChip / 2} y={zy + 4} textAnchor="middle">
+                {zText}
+              </text>
+            </>
+          )}
+        </g>
+
+        {/* Drag handles: the point moves X and Y, the diamond slides along Z */}
+        <circle cx={px} cy={py} r={7} fill="#fff" stroke={ink} strokeWidth={2.5} pointerEvents="none" />
+        <circle cx={px} cy={py} r={2.5} fill={ink} pointerEvents="none" />
+        {zr && (
+          <>
+            <rect
+              x={zx - 5.5}
+              y={zy - 5.5}
+              width={11}
+              height={11}
+              transform={`rotate(45 ${zx} ${zy})`}
+              fill="#fff"
+              stroke={ink}
+              strokeWidth={2.5}
+              pointerEvents="none"
+            />
+            <rect data-handle="depth" x={zx - 20} y={zy - 20} width={40 + zChip} height={40} fill="transparent" className="cursor-nesw-resize touch-none" />
+          </>
+        )}
+        <circle data-handle="point" cx={px} cy={py} r={24} fill="transparent" className="cursor-grab touch-none active:cursor-grabbing" />
+      </svg>
+    </div>
+  );
+}
+
+/* ---------- Product drawings ---------- */
+
+type Pt = [number, number];
+const poly = (pts: Pt[]) => `M${pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join("L")}Z`;
+
+/** How far the open end is turned towards the viewer. Solid bar has no wall to show, so it stays side-on. */
+const FACE = { round: 0.55, oval: 0.34, polygon: 0.55, boxX: 0.4, boxY: 0.235 };
+
+/** Middle of the wall on the open end, measured from the bottom of that end: right and up. */
+function wallPoint(profile: Profile, h: number, wall: number) {
+  if (profile === "square" || profile === "rect") {
+    const ratio = profile === "rect" ? 0.55 : 1;
+    const u = 1 - wall / ratio / 2;
+    return { x: u * h * FACE.boxX * ratio, y: h * 0.7 + u * h * FACE.boxY * ratio };
+  }
+  const a = h / 2;
+  if (profile === "hex" || profile === "oct") {
+    // Middle of the upper right-hand flat
+    const t = profile === "hex" ? Math.PI / 6 : Math.PI / 4;
+    const r = a * (1 - wall);
+    return { x: r * Math.cos(t) * FACE.polygon, y: a + r * Math.sin(t) };
+  }
+  const k = profile === "oval" ? FACE.oval : FACE.round;
+  const across = profile === "oval" ? 1 - 1.8 * wall : 1 - wall;
+  return { x: a * k * across * Math.SQRT1_2, y: a + a * (1 - wall) * Math.SQRT1_2 };
+}
+
+/** Tube end seen straight on, 100 units from centre to edge. */
+function endPath(profile: Profile, wall: number) {
+  const b = profile === "rect" || profile === "oval" ? 55 : 100;
+  const t = wall * 200;
+  return outline(profile, 100, b) + outline(profile, 100 - t, b - t);
+}
+
+interface LyingTubeProps {
+  uid: string;
+  metal: Metal;
+  profile: Profile;
+  surface: Surface;
+  x0: number;
+  x1: number;
+  /** Height of the X axis; the product rests on it */
+  y0: number;
+  h: number;
+  /** Wall as a share of the size, or null for solid bar */
+  wall: number | null;
+  marking: string;
+}
+
+/** A tube or bar lying along the X axis: its length is read on X and its size on Y. */
+function LyingTube({ uid, metal, profile, surface, x0, x1, y0, h, wall, marking }: LyingTubeProps) {
+  const top = y0 - h;
+  const cy = y0 - h / 2;
+  const a = h / 2;
+  const w = x1 - x0;
+  const curved = profile === "round" || profile === "oval";
+  const boxy = profile === "square" || profile === "rect";
+  // Shrinks to fit the tube, and is left off once it would be too small to read
+  const fontSize = Math.min(h * 0.13, 15, (w - h * 0.28 - 24) / (marking.length * 0.73));
+  const fits = fontSize >= 7.5;
+
+  let body;
+  let end;
+
+  if (curved) {
+    const k = wall === null ? 0.32 : profile === "oval" ? FACE.oval : FACE.round;
+    const inner = wall === null ? 0 : 1 - 2 * wall;
+    // The wall follows the shorter axis of an oval too, so it needs a larger share there
+    const innerX = wall === null ? 0 : profile === "oval" ? Math.max(0.08, 1 - 3.6 * wall) : inner;
+    body = <rect x={x0} y={top} width={w} height={h} fill={`url(#${uid}body)`} />;
+    end = (
+      <>
+        <ellipse cx={x1} cy={cy} rx={a * k} ry={a} fill={`url(#${uid}face)`} stroke={metal.deep} strokeWidth={0.8} />
+        {wall !== null && <ellipse cx={x1} cy={cy} rx={a * k * innerX} ry={a * inner} fill={`url(#${uid}bore)`} />}
+      </>
+    );
+  } else if (boxy) {
+    const ratio = profile === "rect" ? 0.55 : 1;
+    const dx = h * FACE.boxX * ratio;
+    const dy = h * FACE.boxY * ratio;
+    // Point on the end face: u across the depth, v up the height (both 0–1)
+    const at = (u: number, v: number): Pt => [x1 + u * dx, y0 - v * h - u * dy];
+    body = (
+      <>
+        <path d={poly([[x0, top], [x0, top - dy], [x1 + dx, top - dy], [x1, top]])} fill={metal.light} stroke={metal.shine} strokeWidth={0.6} />
+        <rect x={x0} y={top} width={w} height={h} fill={`url(#${uid}sheet)`} stroke={metal.deep} strokeWidth={0.6} />
+      </>
+    );
+    const tu = Math.min(0.46, (wall ?? 0) / ratio);
+    const tv = wall ?? 0;
+    end = (
+      <>
+        <path d={poly([at(0, 0), at(1, 0), at(1, 1), at(0, 1)])} fill={metal.base} stroke={metal.deep} strokeWidth={0.8} />
+        {wall !== null && <path d={poly([at(tu, tv), at(1 - tu, tv), at(1 - tu, 1 - tv), at(tu, 1 - tv)])} fill={`url(#${uid}bore)`} />}
+      </>
+    );
+  } else {
+    const n = profile === "hex" ? 6 : 8;
+    const R = a / Math.cos(Math.PI / n);
+    const k = FACE.polygon;
+    // Flat side up, so the height is the across-flats size
+    const ring = (r: number): Pt[] =>
+      Array.from({ length: n }, (_, i) => {
+        const t = (n === 6 ? 0 : Math.PI / 8) + (i * 2 * Math.PI) / n;
+        return [x1 + r * Math.cos(t) * k, cy - r * Math.sin(t)];
+      });
+    const outer = ring(R);
+    // The left-hand corners, top to bottom, are where the visible flats meet the end face
+    const edge = outer.filter(([x]) => x < x1 - 0.01).sort((p, q) => p[1] - q[1]);
+    const shades = n === 6 ? [metal.light, metal.deep] : [metal.light, metal.base, metal.deep];
+    body = edge.slice(0, -1).map((p, i) => {
+      const q = edge[i + 1];
+      return <path key={i} d={poly([[x0, p[1]], p, q, [x0, q[1]]])} fill={shades[i]} stroke={metal.shine} strokeOpacity={0.5} strokeWidth={0.8} />;
+    });
+    end = (
+      <>
+        <path d={poly(outer)} fill={`url(#${uid}face)`} stroke={metal.deep} strokeWidth={0.8} />
+        {wall !== null && <path d={poly(ring(R * (1 - 2 * wall)))} fill={`url(#${uid}bore)`} />}
+      </>
+    );
+  }
+
+  return (
+    <g>
+      <g>{body}</g>
+      {surface !== "plain" && <SurfaceLines uid={uid} metal={metal} surface={surface} x={x0} y={top} w={w} h={h} />}
+      {end}
+      {fits && surface === "plain" && (
+        <text
+          x={x0 + (w - h * 0.28) / 2}
+          y={cy + fontSize * 0.35}
+          textAnchor="middle"
+          fontFamily={MONO}
+          fontSize={fontSize}
+          fontWeight={600}
+          letterSpacing="0.12em"
+          fill={metal.dark}
+          fillOpacity={0.8}
+        >
+          {marking.toUpperCase()}
         </text>
       )}
-    </svg>
+    </g>
   );
 }
 
-/** Three tubes: rigid hard temper, then progressively more bendable tempers. */
-function TemperPreview() {
-  const tubes = [
-    { label: "H  · Hard", d: "M40 70 L340 70", y: 75 },
-    { label: "HH · Half Hard", d: "M40 168 Q190 128 340 168", y: 173 },
-    { label: "QH · Quarter Hard", d: "M40 280 Q190 196 340 280", y: 285 },
-  ];
+function SurfaceLines({ uid, metal, surface, x, y, w, h }: { uid: string; metal: Metal; surface: Surface; x: number; y: number; w: number; h: number }) {
+  const lines: string[] = [];
+  if (surface === "fluted") {
+    // Evenly spaced around the tube, so they bunch up towards its edges
+    for (let i = 1; i < 14; i++) lines.push(`M${x} ${(y + (h / 2) * (1 - Math.cos((i * Math.PI) / 14))).toFixed(1)}h${w}`);
+  } else if (surface === "twisted") {
+    const pitch = Math.max(8, h * 0.42);
+    for (let s = x - pitch * 2; s < x + w; s += pitch) lines.push(`M${s} ${y + h}C${s + pitch * 0.3} ${y + h * 0.6} ${s + pitch * 0.9} ${y + h * 0.4} ${s + pitch * 1.2} ${y}`);
+  } else {
+    for (let s = x + 6; s < x + w - 4; s += 6) lines.push(`M${s} ${y}q-${(h * 0.1).toFixed(1)} ${h / 2} 0 ${h}`);
+  }
+  const thick = surface === "twisted" ? clamp(h * 0.05, 1, 7) : surface === "finned" ? 2.4 : 1.4;
+  const d = lines.join("");
   return (
-    <svg viewBox="0 0 470 330" className="w-full max-w-[520px] px-6" role="presentation">
-      {tubes.map((t) => (
-        <g key={t.label}>
-          <path d={t.d} fill="none" stroke="#3a180a" strokeWidth={20} />
-          <path d={t.d} fill="none" stroke="#b8652f" strokeWidth={15} />
-          <path d={t.d} fill="none" stroke="#e0995a" strokeWidth={7} transform="translate(0 -3)" />
-          <path d={t.d} fill="none" stroke="#f7caa4" strokeWidth={2} transform="translate(0 -5)" />
-          <text x={358} y={t.y} fontFamily="ui-monospace, monospace" fontSize={12} fill="rgba(255,255,255,0.6)">
-            {t.label}
-          </text>
-        </g>
-      ))}
-    </svg>
+    <g fill="none" clipPath={`url(#${uid}body-clip)`}>
+      <clipPath id={`${uid}body-clip`}>
+        <rect x={x} y={y} width={w} height={h} />
+      </clipPath>
+      <path d={d} stroke={metal.dark} strokeOpacity={0.55} strokeWidth={thick} />
+      <path d={d} stroke={metal.shine} strokeOpacity={0.6} strokeWidth={thick * 0.5} transform={surface === "fluted" ? `translate(0 ${thick})` : `translate(${thick} 0)`} />
+    </g>
   );
 }
 
-/** Isometric plate / strip: thickness and width both follow their sliders; the focused one is dimensioned. */
-function PlatePreview({ t, w, focus, label }: { t: number; w: number; focus: "t" | "w"; label: string }) {
-  const W = 110 + w * 220; // front-face width
-  const T = 4 + t * 70; // front-face height (thickness)
-  const D = 70; // depth offset
-  const x0 = 210 - (W + D * 0.9) / 2;
-  const y0 = 160 - T / 2 + D * 0.25;
-  const top = `M${x0} ${y0} L${x0 + D * 0.9} ${y0 - D * 0.55} L${x0 + D * 0.9 + W} ${y0 - D * 0.55} L${x0 + W} ${y0}Z`;
-  const side = `M${x0 + W} ${y0} L${x0 + W + D * 0.9} ${y0 - D * 0.55} V${y0 - D * 0.55 + T} L${x0 + W} ${y0 + T}Z`;
-  const copper = "hsl(var(--copper))";
-  const x1 = x0 + W + D * 0.9; // back-right edge
-  const y1 = y0 - D * 0.55;
+/** A plate, sheet or bar: front face is width × thickness on the axes, running back (dx, dy) to its length. */
+function Plate({ uid, metal, x0, x1, y0, y1, dx, dy }: { uid: string; metal: Metal; x0: number; x1: number; y0: number; y1: number; dx: number; dy: number }) {
   return (
-    <svg viewBox="0 0 480 320" className="w-full max-w-[560px] -translate-y-4 px-4" role="presentation">
-      <defs>
-        <linearGradient id="cu-top" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#f3b88c" />
-          <stop offset="0.5" stopColor="#d88a52" />
-          <stop offset="1" stopColor="#b8652f" />
-        </linearGradient>
-        <linearGradient id="cu-front" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#c8743f" />
-          <stop offset="1" stopColor="#6b3014" />
-        </linearGradient>
-      </defs>
-      <path d={top} fill="url(#cu-top)" />
-      <rect x={x0} y={y0} width={W} height={T} fill="url(#cu-front)" />
-      <path d={side} fill="#5a2812" />
-      {focus === "t" ? (
-        <g stroke={copper} strokeWidth={1.2}>
-          <path d={`M${x1 + 14} ${y1} V${y1 + T} M${x1 + 8} ${y1} H${x1 + 20} M${x1 + 8} ${y1 + T} H${x1 + 20}`} />
-          <text x={x1 + 26} y={y1 + T / 2 + 4} fontFamily="ui-monospace, monospace" fontSize={12} fill={copper} stroke="none">
-            {label}
-          </text>
-        </g>
-      ) : (
-        <g stroke={copper} strokeWidth={1.2}>
-          <path d={`M${x0} ${y0 + T + 18} H${x0 + W} M${x0} ${y0 + T + 12} V${y0 + T + 24} M${x0 + W} ${y0 + T + 12} V${y0 + T + 24}`} />
-          <text x={x0 + W / 2} y={y0 + T + 40} textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize={12} fill={copper} stroke="none">
-            {label}
-          </text>
-        </g>
-      )}
-    </svg>
+    <g stroke={metal.deep} strokeWidth={0.6}>
+      <path d={poly([[x0, y1], [x0 + dx, y1 - dy], [x1 + dx, y1 - dy], [x1, y1]])} fill={`url(#${uid}sheet)`} />
+      <path d={poly([[x1, y1], [x1 + dx, y1 - dy], [x1 + dx, y0 - dy], [x1, y0]])} fill={metal.deep} />
+      <rect x={x0} y={y1} width={x1 - x0} height={y0 - y1} fill={metal.base} />
+    </g>
   );
+}
+
+/** Tube cross-section with its wall in true proportion to the diameter. */
+function Ring({ uid, metal, cx, cy, r, wall }: { uid: string; metal: Metal; cx: number; cy: number; r: number; wall: number }) {
+  const ri = r * (1 - 2 * wall);
+  return (
+    <path
+      d={`M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0ZM${cx - ri} ${cy}a${ri} ${ri} 0 1 0 ${2 * ri} 0a${ri} ${ri} 0 1 0 ${-2 * ri} 0Z`}
+      fill={`url(#${uid}face)`}
+      fillRule="evenodd"
+      stroke={metal.deep}
+    />
+  );
+}
+
+/** One path stroked several times, dark to light, so it reads as a round tube. */
+function TubePath({ d, tube, metal }: { d: string; tube: number; metal: Metal }) {
+  return (
+    <g fill="none" strokeLinejoin="round">
+      <path d={d} stroke={metal.dark} strokeWidth={tube + 1.4} />
+      <path d={d} stroke={metal.base} strokeWidth={tube} />
+      <path d={d} stroke={metal.light} strokeWidth={tube * 0.5} transform={`translate(${-tube * 0.08} ${-tube * 0.08})`} />
+      <path d={d} stroke={metal.shine} strokeWidth={tube * 0.16} transform={`translate(${-tube * 0.14} ${-tube * 0.14})`} />
+    </g>
+  );
+}
+
+/** Coil seen from above: thicker tube for a larger O.D., more turns for a longer coil. */
+function Coil({ metal, cx, cy, R, r0, tube }: { metal: Metal; cx: number; cy: number; R: number; r0: number; tube: number }) {
+  const pitch = tube + 1.2;
+  const turns = Math.max(1.2, (R - tube / 2 - r0) / pitch);
+  const end = turns * 2 * Math.PI;
+  const pts: string[] = [];
+  for (let t = 0; t <= end; t += 0.12) {
+    const r = r0 + (pitch * t) / (2 * Math.PI);
+    pts.push(`${(cx + r * Math.cos(t)).toFixed(1)} ${(cy + r * Math.sin(t)).toFixed(1)}`);
+  }
+  return <TubePath d={`M${pts.join("L")}`} tube={tube} metal={metal} />;
+}
+
+/** Hairpin tube: thickness follows the O.D., leg length follows the length slider. */
+function UBend({ metal, cx, cy, s, tube, leg }: { metal: Metal; cx: number; cy: number; s: number; tube: number; leg: number }) {
+  const r = s * 0.42;
+  const start = cx + s * 0.35 - s * (0.4 + 0.9 * leg);
+  return <TubePath d={`M${start} ${cy - r}H${cx + s * 0.35}a${r} ${r} 0 0 1 0 ${2 * r}H${start}`} tube={tube} metal={metal} />;
 }
