@@ -87,14 +87,6 @@ export default function ProductDetail() {
         </div>
       </PageHero>
 
-      {scale && (
-        <section id="size-range" className="border-b border-beige-line bg-beige py-5 md:py-6" aria-label={`${product.name} size range`}>
-          <div className="container-wide">
-            <SpecScalePreview key={product.slug} config={scale} title={`${product.name} — Size Range`} />
-          </div>
-        </section>
-      )}
-
       <section className="section bg-white">
         <div className="container-wide grid gap-12 lg:grid-cols-12 lg:gap-16">
           <div className="min-w-0 lg:col-span-8">
@@ -145,6 +137,14 @@ export default function ProductDetail() {
           </aside>
         </div>
       </section>
+
+      {scale && (
+        <section id="size-range" className="border-y border-beige-line bg-beige py-10 md:py-14" aria-label={`${product.name} size range`}>
+          <div className="container-wide">
+            <SpecScalePreview key={product.slug} config={scale} title={`${product.name} — Size Range`} />
+          </div>
+        </section>
+      )}
 
       {related.length > 0 && (
         <section className="section border-t border-line bg-paper">

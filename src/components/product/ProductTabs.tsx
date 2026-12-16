@@ -1,13 +1,16 @@
 import { Link } from "react-router-dom";
 import { Send } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { compositionFor } from "@/data/composition";
 import type { ProductItem } from "@/data/products";
+import { cn } from "@/lib/utils";
 
-export type ProductTab = "overview" | "technical" | "applications" | "features";
+export type ProductTab = "overview" | "technical" | "spec" | "applications" | "features";
 
 const TABS: { value: ProductTab; label: string }[] = [
   { value: "overview", label: "Product Overview" },
   { value: "technical", label: "Technical Data" },
+  { value: "spec", label: "Spec Sheet" },
   { value: "applications", label: "Applications" },
   { value: "features", label: "Features" },
 ];
@@ -27,18 +30,24 @@ interface Props {
 export default function ProductTabs({ product, value, onChange, quoteLink, hasSizeRange }: Props) {
   const paragraphs = (product.description ?? "").split("\n\n").filter(Boolean);
   const specifications = product.specifications ?? [];
+  // Only products whose grade is known get a spec sheet
+  const composition = compositionFor(product.slug);
+  const tabs = TABS.filter((t) => t.value !== "spec" || composition.length > 0);
 
   return (
     <Tabs id="product-details" value={value} onValueChange={(v) => onChange(v as ProductTab)}>
       <TabsList
         aria-label={`${product.name} details`}
-        className="grid h-auto w-full grid-cols-2 gap-px rounded-none border border-line bg-line p-0 sm:grid-cols-4"
+        className={cn(
+          "grid h-auto w-full grid-cols-2 gap-px rounded-none border border-line bg-line p-0",
+          tabs.length === 5 ? "sm:grid-cols-5" : "sm:grid-cols-4",
+        )}
       >
-        {TABS.map((tab) => (
+        {tabs.map((tab) => (
           <TabsTrigger
             key={tab.value}
             value={tab.value}
-            className="relative min-h-[56px] rounded-none bg-paper px-2 py-3 font-heading text-[13px] font-semibold text-ink/75 transition-colors hover:text-copper-dark focus-visible:z-10 data-[state=active]:bg-ink data-[state=active]:text-white data-[state=active]:shadow-[inset_0_-3px_0_hsl(var(--copper))] sm:text-[14px]"
+            className="relative min-h-[56px] rounded-none max-sm:last:odd:col-span-2 bg-paper px-2 py-3 font-heading text-[13px] font-semibold text-ink/75 transition-colors hover:text-copper-dark focus-visible:z-10 data-[state=active]:bg-ink data-[state=active]:text-white data-[state=active]:shadow-[inset_0_-3px_0_hsl(var(--copper))] sm:text-[14px]"
           >
             {tab.label}
           </TabsTrigger>
@@ -110,6 +119,50 @@ export default function ProductTabs({ product, value, onChange, quoteLink, hasSi
           </>
         )}
       </TabsContent>
+
+      {composition.length > 0 && (
+        <TabsContent value="spec" forceMount className={PANEL}>
+          <h2 className={HEADING}>Chemical Composition</h2>
+          <p className="mt-3 text-[14px] text-muted-foreground">Limits in weight %, by standard. Rem. = remainder.</p>
+          {composition.map((alloy) => (
+            <div key={alloy.name} className="mt-8">
+              <h3 className="font-heading text-[17px] font-bold text-ink">{alloy.name}</h3>
+              <div className="mt-3 overflow-x-auto border border-line">
+                <table className="w-full whitespace-nowrap text-left text-[13px]">
+                  <caption className="sr-only">Chemical composition of {alloy.name}, weight %</caption>
+                  <thead className="bg-ink text-white">
+                    <tr>
+                      {["Standard", "Grade", ...alloy.columns].map((h) => (
+                        <th key={h} scope="col" className="px-3 py-3 font-mono text-[11px] font-medium uppercase tracking-[0.08em] first:pl-4">
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {alloy.rows.map((row, i) => (
+                      <tr key={row.standard + row.grade} className={i % 2 === 1 ? "bg-paper" : "bg-white"}>
+                        <th scope="row" className="px-3 py-3 pl-4 font-semibold text-ink">
+                          {row.standard}
+                        </th>
+                        <td className="px-3 py-3 font-mono text-ink">{row.grade}</td>
+                        {alloy.columns.map((el) => (
+                          <td key={el} className="px-3 py-3 font-mono text-ink">
+                            {row.values[el] ?? "–"}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+          <p className="mt-6 text-[13px] leading-relaxed text-muted-foreground">
+            Limits are as given in each standard. Check the current edition of the standard when ordering.
+          </p>
+        </TabsContent>
+      )}
 
       <TabsContent value="applications" forceMount className={PANEL}>
         <h2 className={HEADING}>Applications</h2>

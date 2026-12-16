@@ -27,7 +27,13 @@ const frac = (r: ScaleRange | undefined, v: number) => {
 /** Lengths are stored in mm but read better in metres. */
 const inMetres = (it: ScaleItem) => it.key === "length";
 const unitOf = (it: ScaleItem) => (inMetres(it) ? "m" : (it.range?.unit ?? ""));
-const show = (it: ScaleItem, v: number) => (inMetres(it) ? (v / 1000).toFixed(2) : v.toFixed(it.range?.decimals ?? 0));
+const show = (it: ScaleItem, v: number) =>
+  inMetres(it)
+    ? (v / 1000).toFixed(2)
+    : // Standard sizes read as written: 1.5, 35, 12.7
+      it.range?.stops
+      ? String(Number(v.toFixed(it.range.decimals)))
+      : v.toFixed(it.range?.decimals ?? 0);
 
 /** Round tick values inside [from, to]. */
 function niceTicks(from: number, to: number, count: number) {
@@ -211,7 +217,7 @@ export default function SpecScalePreview({ config, title = "Size Range", eyebrow
                     <span>Selected</span>
                     <span className="text-[13px] font-semibold text-ink">
                       {show(it, v)} {unitOf(it)}
-                      {r.stopLabels && ` · ${r.stopLabels[idx]}`}
+                      {r.stopLabels && r.stopLabels[idx] !== show(it, v) && ` · ${r.stopLabels[idx]}`}
                     </span>
                   </div>
                 </li>
@@ -306,7 +312,7 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
   const x0 = lying ? 0 : xr.min;
   const y0 = lying ? 0 : yr.min;
   const toX = (v: number) => xA + (xr.stops ? frac(xr, v) : (v - x0) / (xr.max - x0)) * (xB - xA);
-  const toY = (v: number) => yA - ((v - y0) / (yr.max - y0)) * (yA - yB);
+  const toY = (v: number) => yA - (yr.stops ? frac(yr, v) : (v - y0) / (yr.max - y0)) * (yA - yB);
   /** Depth of a Z value, 0 (front) to 1 (back) */
   const toZ = (v: number) => (zr ? v / zr.max : 0);
 
@@ -334,7 +340,10 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
     const x = xr.stops
       ? xr.stops[clamp(Math.round(tx * (xr.stops.length - 1)), 0, xr.stops.length - 1)]
       : snapTo(xr, x0 + tx * (xr.max - x0));
-    onMove(x, snapTo(yr, y0 + ty * (yr.max - y0)));
+    const y = yr.stops
+      ? yr.stops[clamp(Math.round(ty * (yr.stops.length - 1)), 0, yr.stops.length - 1)]
+      : snapTo(yr, y0 + ty * (yr.max - y0));
+    onMove(x, y);
   };
 
   const onDown = (e: PointerEvent<SVGSVGElement>) => {
@@ -354,7 +363,7 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
   const xTicks = xr.stops
     ? xr.stops.map((s, i) => ({ v: s, label: xr.stopLabels?.[i] ?? String(s) }))
     : niceTicks(x0, xr.max, small ? 4 : 7).map((v) => ({ v, label: inMetres(xItem) ? String(v / 1000) : String(v) }));
-  const yTicks = niceTicks(y0, yr.max, small ? 4 : 6);
+  const yTicks = yr.stops ?? niceTicks(y0, yr.max, small ? 4 : 6);
   const zTicks = zr ? niceTicks(0, zr.max, small ? 2 : 4) : [];
 
   const fs = small ? 10 : 12;
@@ -381,7 +390,7 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
 
   // Wall callout: points at the wall on the tube, or at a magnified end where the tube is too small to show it
   const h = bottom - py;
-  const lens = wallRange && (drawing === "coil" || drawing === "u-bend" || (drawing === "tube" && h < 70));
+  const lens = wallRange && (drawing === "coil" || drawing === "u-bend" || drawing === "fitting" || (drawing === "tube" && h < 70));
   const lensR = small ? 21 : 32;
   const ringR = glyph * (0.45 + 0.55 * sizeF);
   const wallLabel = wallRange ? `${small ? "" : "Wall "}${zText}${small ? "" : " mm"}` : "";
@@ -445,6 +454,10 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
             <stop offset="0.6" stopColor={metal.deep} />
             <stop offset="1" stopColor={metal.base} />
           </linearGradient>
+          <pattern id={`${uid}mesh`} width={7} height={7} patternUnits="userSpaceOnUse" patternTransform="skewX(-48)">
+            <rect width={7} height={7} fill={metal.dark} fillOpacity={0.55} />
+            <path d="M0 1.5H7M1.5 0V7" stroke={metal.light} strokeWidth={1.6} />
+          </pattern>
           <linearGradient id={`${uid}sheet`} x1="0" y1="1" x2="1" y2="0">
             <stop offset="0" stopColor={metal.base} />
             <stop offset="0.4" stopColor={metal.light} />
@@ -538,7 +551,17 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
             />
           )}
           {drawing === "plate" && (
-            <Plate uid={uid} metal={metal} x0={left} x1={px} y0={bottom} y1={py} dx={zr ? d * Dx : small ? 32 : 64} dy={zr ? d * Dy : small ? 19 : 38} />
+            <Plate
+              uid={uid}
+              metal={metal}
+              x0={left}
+              x1={px}
+              y0={bottom}
+              y1={py}
+              dx={zr ? d * Dx : small ? 32 : 64}
+              dy={zr ? d * Dy : small ? 19 : 38}
+              mesh={surface === "mesh"}
+            />
           )}
           {!lying && (
             <path d={`M${left} ${py}H${px}V${bottom}`} fill="none" stroke={ink} strokeOpacity={0.6} strokeDasharray="4 4" />
@@ -552,6 +575,18 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
               R={glyph * (other("coil-length") ? 0.55 + 0.45 * frac(other("coil-length"), values["coil-length"]) : 1)}
               r0={glyph * 0.3}
               tube={glyph * (0.04 + 0.1 * sizeF)}
+            />
+          )}
+          {drawing === "fitting" && <Elbow metal={metal} cx={px} cy={py} s={glyph} tube={glyph * (0.14 + 0.3 * sizeF)} />}
+          {drawing === "lug" && (
+            <Lug
+              uid={uid}
+              metal={metal}
+              cx={px}
+              cy={py}
+              s={glyph * 1.35}
+              barrel={frac(other("cable"), values.cable)}
+              hole={frac(other("stud"), values.stud)}
             />
           )}
           {drawing === "u-bend" && (
@@ -635,7 +670,7 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
               <path d={`M${left} ${toY(t)}h-5`} stroke={ink} />
               {Math.abs(toY(t) - py) > 16 && (
                 <text x={left - 9} y={toY(t) + 4} textAnchor="end">
-                  {zr && inMetres(yItem) ? t / 1000 : t}
+                  {yr.stops ? (yr.stopLabels?.[yr.stops.indexOf(t)] ?? t) : zr && inMetres(yItem) ? t / 1000 : t}
                 </text>
               )}
             </g>
@@ -661,7 +696,7 @@ function Graph({ config, temper, values, xItem, yItem, zItem, onMove, onDepth }:
             ↑ Y · {yItem.label} ({unitOf(yItem)})
           </text>
           <text x={zItem ? 4 : right} y={H - 8} textAnchor={zItem ? "start" : "end"}>
-            X · {small && zItem ? xItem.label.replace("Outside Diameter", "O.D.") : xItem.label} ({xr.stops ? "inch" : unitOf(xItem)}) →
+            X · {small && zItem ? xItem.label.replace("Outside Diameter", "O.D.") : xItem.label} ({xr.stopLabels?.[0]?.includes("″") ? "inch" : unitOf(xItem)}) →
           </text>
           {zItem && (
             <text x={right} y={H - 8} textAnchor="end">
@@ -902,10 +937,33 @@ function SurfaceLines({ uid, metal, surface, x, y, w, h }: { uid: string; metal:
 }
 
 /** A plate, sheet or bar: front face is width × thickness on the axes, running back (dx, dy) to its length. */
-function Plate({ uid, metal, x0, x1, y0, y1, dx, dy }: { uid: string; metal: Metal; x0: number; x1: number; y0: number; y1: number; dx: number; dy: number }) {
+function Plate({
+  uid,
+  metal,
+  x0,
+  x1,
+  y0,
+  y1,
+  dx,
+  dy,
+  mesh = false,
+}: {
+  uid: string;
+  metal: Metal;
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  dx: number;
+  dy: number;
+  /** Woven wire on the top face */
+  mesh?: boolean;
+}) {
+  const top = poly([[x0, y1], [x0 + dx, y1 - dy], [x1 + dx, y1 - dy], [x1, y1]]);
   return (
     <g stroke={metal.deep} strokeWidth={0.6}>
-      <path d={poly([[x0, y1], [x0 + dx, y1 - dy], [x1 + dx, y1 - dy], [x1, y1]])} fill={`url(#${uid}sheet)`} />
+      <path d={top} fill={`url(#${uid}sheet)`} />
+      {mesh && <path d={top} fill={`url(#${uid}mesh)`} />}
       <path d={poly([[x1, y1], [x1 + dx, y1 - dy], [x1 + dx, y0 - dy], [x1, y0]])} fill={metal.deep} />
       <rect x={x0} y={y1} width={x1 - x0} height={y0 - y1} fill={metal.base} />
     </g>
@@ -955,4 +1013,31 @@ function UBend({ metal, cx, cy, s, tube, leg }: { metal: Metal; cx: number; cy: 
   const r = s * 0.42;
   const start = cx + s * 0.35 - s * (0.4 + 0.9 * leg);
   return <TubePath d={`M${start} ${cy - r}H${cx + s * 0.35}a${r} ${r} 0 0 1 0 ${2 * r}H${start}`} tube={tube} metal={metal} />;
+}
+
+/** Pipe elbow: tube thickness follows the size. */
+function Elbow({ metal, cx, cy, s, tube }: { metal: Metal; cx: number; cy: number; s: number; tube: number }) {
+  const r = s * 0.5;
+  return <TubePath d={`M${cx - s * 0.75} ${cy - r * 0.6}H${cx - s * 0.15}a${r} ${r} 0 0 1 ${r} ${r}V${cy + s * 0.75}`} tube={tube} metal={metal} />;
+}
+
+/** Crimp cable lug: the barrel grows with the cable size and the palm hole with the stud size. */
+function Lug({ uid, metal, cx, cy, s, barrel, hole }: { uid: string; metal: Metal; cx: number; cy: number; s: number; barrel: number; hole: number }) {
+  const rb = s * (0.13 + 0.17 * barrel);
+  const rh = s * (0.07 + 0.11 * hole);
+  const pr = Math.max(rh + s * 0.1, rb * 0.95);
+  const px = cx + s * 0.4;
+  const neck = cx - s * 0.05;
+  return (
+    <g stroke={metal.deep} strokeWidth={0.8}>
+      <path
+        d={`M${neck} ${cy - rb * 0.55}L${px} ${cy - pr}A${pr} ${pr} 0 0 1 ${px} ${cy + pr}L${neck} ${cy + rb * 0.55}Z`}
+        fill={`url(#${uid}face)`}
+      />
+      <rect x={cx - s * 0.9} y={cy - rb} width={s * 0.88} height={rb * 2} fill={`url(#${uid}body)`} />
+      <ellipse cx={cx - s * 0.9} cy={cy} rx={rb * 0.35} ry={rb} fill={metal.light} />
+      <ellipse cx={cx - s * 0.9} cy={cy} rx={rb * 0.22} ry={rb * 0.65} fill={metal.dark} />
+      <circle cx={px} cy={cy} r={rh} fill="hsl(var(--beige-light))" />
+    </g>
+  );
 }

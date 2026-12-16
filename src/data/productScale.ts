@@ -10,9 +10,9 @@ import type { ProductItem } from "./products";
 
 export type Profile = "round" | "square" | "rect" | "hex" | "oct" | "oval";
 /** How the product is drawn on the graph. */
-export type Drawing = "tube" | "rod" | "plate" | "ring" | "u-bend" | "coil";
+export type Drawing = "tube" | "rod" | "plate" | "ring" | "u-bend" | "coil" | "fitting" | "lug";
 /** Surface texture: on the tube body, or inside the bore for "grooved". */
-export type Surface = "plain" | "fluted" | "twisted" | "finned" | "grooved";
+export type Surface = "plain" | "fluted" | "twisted" | "finned" | "grooved" | "mesh";
 
 export interface ScaleRange {
   min: number;
@@ -85,6 +85,7 @@ const HEADINGS: Record<string, string> = {
   width: "Size Range",
   length: "Standard Length",
   "coil-length": "Standard Length",
+  cable: "Size Range",
 };
 
 /** "0.3 – 10 mm"; straight lengths are stored in mm but shown in metres */
@@ -138,28 +139,28 @@ function tube(o: { size: R; wall: R; length?: R; profile?: Profile; surface?: Su
     : { profile, surface, drawing: "ring", x: "size", y: "bore", z: "wall", items };
 }
 
-function rod(o: { size: R; length: R; profile?: Profile }): BaseConfig {
+function rod(o: { size: R; length: R; profile?: Profile; surface?: Surface; label?: string }): BaseConfig {
   const profile = o.profile ?? "round";
   return {
     profile,
-    surface: "plain",
+    surface: o.surface ?? "plain",
     drawing: "rod",
     x: "length",
     y: "size",
     items: [
-      item("size", profile === "round" ? "Diameter" : SIZE_LABEL[profile], "Solid bar in the full size range.", range(o.size, sizeStep(o.size), "mm", profile === "round" ? "Dia." : "Size")),
+      item("size", o.label ?? (profile === "round" ? "Diameter" : SIZE_LABEL[profile]), "Solid bar in the full size range.", range(o.size, sizeStep(o.size), "mm", profile === "round" ? "Dia." : "Size")),
       lengthItem(o.length),
     ],
   };
 }
 
-function flat(o: { thickness: R; width: R; length?: R }): BaseConfig {
+function flat(o: { thickness: R; width: R; length?: R; mesh?: boolean }): BaseConfig {
   const items = [
     item("width", "Width", "Widths available — slit or cut to your drawing on request.", range(o.width, o.width[1] <= 100 ? 1 : 5, "mm", "Width", 0.6)),
-    item("thickness", "Thickness", "Thickness range available, from light gauge to heavy section.", range(o.thickness, o.thickness[1] <= 1 ? 0.01 : o.thickness[1] <= 10 ? 0.1 : 0.5, "mm", "Thickness", 0.15)),
+    item("thickness", o.mesh ? "Wire Diameter" : "Thickness", o.mesh ? "Wire diameters available, from fine to heavy mesh." : "Thickness range available, from light gauge to heavy section.", range(o.thickness, o.thickness[1] <= 1 ? 0.01 : o.thickness[1] <= 10 ? 0.1 : 0.5, "mm", "Thickness", 0.15)),
   ];
   if (o.length) items.push(lengthItem(o.length));
-  return { profile: "rect", surface: "plain", drawing: "plate", x: "width", y: "thickness", z: o.length && "length", items };
+  return { profile: "rect", surface: o.mesh ? "mesh" : "plain", drawing: "plate", x: "width", y: "thickness", z: o.length && "length", items };
 }
 
 /* ---------- Coils (pancake / level wound) ---------- */
@@ -205,9 +206,63 @@ function coil(o: { stops?: number[]; labels?: string[]; wall: R; length?: { rang
   return { profile: "round", surface: "plain", drawing: "coil", x: "size", y: o.length ? "coil-length" : "bore", z: "wall", items };
 }
 
+/* ---------- Fittings and lugs ---------- */
+
+/** Elbows, tees and couplings, sized by the pipe they join; drawn as an elbow. */
+function fitting(o: { size: R; wall: R }): BaseConfig {
+  const base = tube({ size: o.size, wall: o.wall });
+  return { ...base, drawing: "fitting" };
+}
+
+/** Standard cable sizes (mm²) and stud sizes for crimped cable lugs. */
+const CABLE_STOPS = [1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95, 120, 150, 185, 240, 300, 400, 500, 630];
+const STUD_STOPS = [5, 6, 8, 10, 12, 14, 16];
+
+/** Medical end-feed fittings: the size slider steps through the sizes actually listed. */
+function medicalFitting(sizes: number[], straight = false): BaseConfig {
+  const base = fitting({ size: [sizes[0], sizes[sizes.length - 1]], wall: [0.6, 2.5] });
+  const items = base.items.map((it) =>
+    it.key === "size" && it.range
+      ? {
+          ...it,
+          range: { ...it.range, decimals: 1, stops: sizes, stopLabels: sizes.map(String), initial: sizes[Math.floor(sizes.length / 2)] },
+          headline: `${sizes[0]} \u2013 ${sizes[sizes.length - 1]} mm`,
+        }
+      : it,
+  );
+  return { ...base, items, drawing: straight ? "ring" : "fitting" };
+}
+
+function lug(): BaseConfig {
+  const stops = (values: number[], unit: string, initial: number, labels: string[]): ScaleRange => ({
+    min: values[0],
+    max: values[values.length - 1],
+    step: 0.1,
+    initial,
+    unit,
+    suffix: "",
+    decimals: 1,
+    stops: values,
+    stopLabels: labels,
+  });
+  return {
+    profile: "round",
+    surface: "plain",
+    drawing: "lug",
+    x: "cable",
+    y: "stud",
+    items: [
+      item("cable", "Cable Size", "Cable conductor sizes the lug barrel fits.", stops(CABLE_STOPS, "mm\u00b2", 35, CABLE_STOPS.map(String))),
+      item("stud", "Stud Size", "Size of the bolt hole in the palm.", stops(STUD_STOPS, "mm", 10, STUD_STOPS.map((s) => `M${s}`))),
+    ],
+  };
+}
+
 /* ---------- Typical ranges (edit to match actual supply) ---------- */
 
 const condenser = tube({ size: [6, 50.8], wall: [0.5, 3], length: [300, 12000] });
+const busbar = flat({ thickness: [2, 30], width: [10, 300], length: [300, 6000] });
+const hangerFlat = flat({ thickness: [6, 25], width: [20, 60], length: [1000, 2500] });
 const uBend: BaseConfig = { ...condenser, drawing: "u-bend" };
 const twisted: BaseConfig = { ...condenser, surface: "twisted" };
 const brassRound = tube({ size: [3, 150], wall: [0.3, 10], length: [300, 6000] });
@@ -234,6 +289,15 @@ const TYPICAL: Record<string, BaseConfig> = {
   "brass-oval-elliptical-tubes": shaped("oval", [10, 100]),
   "brass-radiator-tubes": tube({ size: [10, 60], wall: [0.1, 0.5], length: [300, 3000], profile: "oval" }),
   "brass-capillary-tubes": capillary,
+  // Brass grades are shown as tube, the form their spec sheets give sizes for
+  "90-10-brass": brassRound,
+  "80-20-brass": brassRound,
+  "65-35-brass": brassRound,
+  "95-5-brass": brassRound,
+  "60-40-brass": rod({ size: [3, 150], length: [300, 6000] }),
+  "brass-fittings": fitting({ size: [6, 100], wall: [1, 5] }),
+  "brass-wire-mesh": flat({ thickness: [0.1, 2], width: [100, 1500], length: [1000, 30000], mesh: true }),
+  "brass-furniture-components": rod({ size: [6, 40], length: [100, 1200] }),
   "brass-rods": rod({ size: [3, 150], length: [300, 6000] }),
   "brass-sheets": flat({ thickness: [0.1, 6], width: [100, 1250], length: [500, 2500] }),
   "naval-brass-plates": flat({ thickness: [3, 100], width: [300, 1500], length: [500, 3000] }),
@@ -248,7 +312,17 @@ const TYPICAL: Record<string, BaseConfig> = {
   "hollow-conductor-tubes": tube({ size: [6, 40], wall: [1, 6], length: [300, 6000], profile: "square" }),
   "copper-rods-sections": flat({ thickness: [1, 50], width: [5, 300], length: [300, 6000] }),
   "copper-bars-rectangular": flat({ thickness: [2, 50], width: [10, 300], length: [300, 6000] }),
-  "copper-bus-bar": flat({ thickness: [2, 30], width: [10, 300], length: [300, 6000] }),
+  "copper-bus-bar": busbar,
+  "copper-fittings": fitting({ size: [6, 108], wall: [0.6, 2.5] }),
+  "copper-mesh": flat({ thickness: [0.1, 2], width: [100, 1500], length: [1000, 30000], mesh: true }),
+  "copper-lugs": lug(),
+  "copper-ropes": rod({ size: [4, 30], length: [1000, 50000], surface: "twisted", label: "Rope Diameter" }),
+  "etp-copper": busbar,
+  "frtp-copper": rod({ size: [6, 150], length: [300, 6000] }),
+  "dhp-copper": tube({ size: [6, 108], wall: [0.6, 2.5], length: [300, 6000] }),
+  "dlp-copper": tube({ size: [6, 108], wall: [0.6, 2.5], length: [300, 6000] }),
+  "oxygen-free-copper": rod({ size: [6, 150], length: [300, 6000] }),
+  "copper-profiles": flat({ thickness: [2, 50], width: [10, 200], length: [300, 6000] }),
   "level-wound-copper-coil": levelWound,
   "lwc-acr-plain": levelWound,
   "lwc-acr-inner-grooved": { ...levelWound, surface: "grooved" },
@@ -259,6 +333,20 @@ const TYPICAL: Record<string, BaseConfig> = {
   // Copper alloys
   "copper-nickel-tubes": condenser,
   "copper-nickel-u-bend-tubes": uBend,
+  "copper-chromium-zirconium": rod({ size: [10, 150], length: [300, 3000] }),
+  "copper-nickel-fittings": fitting({ size: [15, 300], wall: [1, 6] }),
+  "95-5-copper-nickel": condenser,
+  "90-10-copper-nickel": condenser,
+  "70-30-copper-nickel": condenser,
+  "90-10-copper-nickel-sheet-fittings": fitting({ size: [100, 600], wall: [2, 6] }),
+  "70-30-copper-nickel-sheet-fittings": fitting({ size: [100, 600], wall: [2, 6] }),
+
+  // Lightning arrester and hangers
+  "lightning-arrester-product": rod({ size: [12, 25], length: [1000, 3000] }),
+  "cathode-anode-hanger-product": hangerFlat,
+  "lead-clad-copper-hanger-bar": hangerFlat,
+  "copper-rod-hanger-bar": rod({ size: [20, 40], length: [1000, 2500] }),
+  "copper-ss-hanger-bar": hangerFlat,
   "copper-nickel-twisted-tubes": twisted,
   "finned-tubes": tube({ size: [9.5, 50.8], wall: [0.5, 2.5], length: [300, 12000], surface: "finned" }),
   "copper-nickel-brake-tubing": tube({ size: [3.2, 12.7], wall: [0.6, 1] }),
@@ -282,6 +370,18 @@ const TYPICAL: Record<string, BaseConfig> = {
 
   // Medical
   "medical-copper-pipes": tube({ size: [6, 108], wall: [0.6, 2.5], length: [300, 6000] }),
+  "medical-90-degree-elbow": medicalFitting([10, 12, 15, 22, 28, 35, 42, 54, 66.7, 76.1, 108, 133, 159, 219]),
+  "medical-45-degree-elbow": medicalFitting([15, 22, 28, 35, 42, 54, 66.7, 76.1, 108, 133, 159, 219]),
+  "medical-90-degree-street-elbow": medicalFitting([12, 15, 22, 28, 35, 42, 54]),
+  "medical-45-degree-street-elbow": medicalFitting([15, 22, 28, 35, 42, 54, 66.7, 76.1]),
+  "medical-long-radius-elbow": medicalFitting([66.7, 76.1, 108]),
+  "medical-90-reducing-elbow": medicalFitting([15, 22]),
+  "medical-coupling": medicalFitting([10, 12, 15, 22, 28, 35, 42, 54, 66.7, 76.1, 108, 133, 159, 219], true),
+  "medical-slip-coupling": medicalFitting([15, 22, 28, 35, 42, 54], true),
+  "medical-reducer-coupling": medicalFitting([12, 15, 22, 28, 35, 42, 54, 66.7, 76.1, 108, 159], true),
+  "medical-fitting-reducer": medicalFitting([12, 15, 22, 28, 35, 42, 54, 66.7, 76.1, 108], true),
+  "medical-end-cap": medicalFitting([15, 22, 28, 35, 42, 54, 66.7, 76.1, 108, 133, 159], true),
+  "medical-lockable-line-valve": medicalFitting([15, 22, 28, 35, 42, 54, 76.1, 108], true),
   "en-13348-medical-copper-tubes": tube({ size: [6, 108], wall: [0.6, 2.5], length: [300, 6000] }),
   "astm-b819-type-k": tube({ size: [9.5, 130], wall: [0.89, 4.6], length: [300, 6000] }),
   "astm-b819-type-l": tube({ size: [9.5, 130], wall: [0.76, 3.8], length: [300, 6000] }),
@@ -302,10 +402,17 @@ export function getScaleConfig(product: ProductItem): ScaleConfig | null {
   const base = TYPICAL[product.slug];
   if (!base) return null;
 
-  const spec = (label: string) => product.specifications?.find((s) => s.label.toLowerCase() === label)?.value;
+  const find = (label: string) => product.specifications?.find((s) => s.label.toLowerCase() === label)?.value;
+  const spec = (...labels: string[]) => labels.map(find).find(Boolean);
+  // A rod is sized by its diameter; tube rows come first for everything else
+  const rodFirst = base.drawing === "rod";
   const own = {
-    size: parseRange(spec("outer diameter")),
-    wall: parseRange(spec("wall thickness")),
+    size: parseRange(
+      rodFirst
+        ? spec("diameter", "rod diameter", "outer diameter")
+        : spec("outer diameter", "tube outer diameter"),
+    ),
+    wall: parseRange(spec("wall thickness", "tube wall thickness")),
     length: parseRange(spec("length"), true),
   };
 
