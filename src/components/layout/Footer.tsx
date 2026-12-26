@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { ArrowRight, Mail, MapPin, Phone } from "lucide-react";
-import logo from "@/assets/logo.png";
+import logo from "@/assets/logo-shreya.png";
 import { CALCULATORS, calculatorPath } from "@/data/calculatorList";
 import { productCategories } from "@/data/products";
 import { company } from "@/data/company";
@@ -29,7 +29,7 @@ export default function Footer() {
       <div className="container-wide grid gap-12 pb-12 pt-16 md:grid-cols-2 lg:grid-cols-12 lg:gap-10 lg:pt-20">
         <div className="lg:col-span-4">
           <Link to="/" className="inline-flex items-center gap-3">
-            <img src={logo} alt="" width={44} height={48} className="h-12 w-auto" loading="lazy" />
+            <img src={logo} alt="" width={47} height={48} className="h-12 w-auto" loading="lazy" />
             <span className="leading-none">
               <span className="block font-heading text-xl font-extrabold tracking-tight">Shreya Coppers</span>
               <span className="mt-1.5 block font-body text-[10px] font-light uppercase tracking-[0.2em] text-white/70">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { ArrowRight, ChevronDown, Mail, Menu, Phone, X } from "lucide-react";
-import logo from "@/assets/logo.png";
+import logo from "@/assets/logo-shreya.png";
 import { categoryImage, productCategories } from "@/data/products";
 import { company } from "@/data/company";
 import { cn } from "@/lib/utils";
@@ -130,7 +130,7 @@ export default function Header() {
       >
         <div className="container-wide flex h-[var(--header-h)] items-center justify-between gap-4">
           <Link to="/" className="flex min-w-0 items-center gap-3" aria-label="Shreya Coppers home">
-            <img src={logo} alt="" width={40} height={44} className="h-11 w-auto" />
+            <img src={logo} alt="" width={43} height={44} className="h-11 w-auto" />
             <span className="min-w-0 leading-none">
               <span className={cn("block font-heading text-[19px] font-extrabold tracking-tight transition-colors", light ? "text-white" : "text-ink")}>
                 Shreya Coppers
